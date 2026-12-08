@@ -51,7 +51,7 @@ We follow **outer-loop TDD** with Ginkgo:
 
 ### Prerequisites
 
-- Go 1.25 or later
+- Go 1.27.4 or later
 - Make
 
 ### Installation
@@ -204,7 +204,7 @@ make test-watch  # Tests will auto-run on file changes
 
 ## Technology Stack
 
-- **Language**: Go 1.25
+- **Language**: Go 1.27.4
 - **Framework**: Gin (HTTP router and middleware)
 - **Architecture**: Domain-Driven Design (DDD)
 - **Testing**: Ginkgo v2 (BDD framework) + Gomega (assertions)

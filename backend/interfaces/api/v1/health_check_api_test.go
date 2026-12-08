@@ -35,6 +35,9 @@ var _ = Describe("Health Check API", func() {
 		err        error
 		jwtService *services.JWTService
 		userToken  string
+		// adminToken reads team-wide sessions, which a plain member may not
+		// (access rules are covered in health_check_access_test.go).
+		adminToken string
 	)
 
 	BeforeEach(func() {
@@ -73,12 +76,15 @@ var _ = Describe("Health Check API", func() {
 		tokenPair, tokenErr := jwtService.GenerateTokenPair(context.Background(), "user123", "user123", "user123@test.com", "level-5", []string{"team1"})
 		Expect(tokenErr).NotTo(HaveOccurred())
 		userToken = tokenPair.AccessToken
+		adminPair, adminErr := jwtService.GenerateTokenPair(context.Background(), "admin", "admin", "admin@test.com", "level-admin", nil)
+		Expect(adminErr).NotTo(HaveOccurred())
+		adminToken = adminPair.AccessToken
 
 		// Initialize router with API routes
 		router = gin.New()
 		healthCheckRepo := postgres.NewHealthCheckRepository(db)
 		orgRepo := postgres.NewOrganizationRepository(db)
-		v1.SetupHealthCheckRoutes(router, healthCheckRepo, orgRepo, jwtService, nil)
+		v1.SetupHealthCheckRoutes(router, healthCheckRepo, orgRepo, jwtService, nil, postgres.NewTeamRepository(db))
 	})
 
 	AfterEach(func() {
@@ -431,7 +437,7 @@ var _ = Describe("Health Check API", func() {
 
 				// When: Getting team sessions
 				req := httptest.NewRequest(http.MethodGet, "/api/v1/health-checks/team/team1", nil)
-				req.Header.Set("Authorization", "Bearer "+userToken)
+				req.Header.Set("Authorization", "Bearer "+adminToken)
 				w := httptest.NewRecorder()
 				router.ServeHTTP(w, req)
 
@@ -463,7 +469,7 @@ var _ = Describe("Health Check API", func() {
 
 				// When: Filtering by period
 				req := httptest.NewRequest(http.MethodGet, "/api/v1/health-checks/team/team1?assessmentPeriod=2024+-+1st+Half", nil)
-				req.Header.Set("Authorization", "Bearer "+userToken)
+				req.Header.Set("Authorization", "Bearer "+adminToken)
 				w := httptest.NewRecorder()
 				router.ServeHTTP(w, req)
 

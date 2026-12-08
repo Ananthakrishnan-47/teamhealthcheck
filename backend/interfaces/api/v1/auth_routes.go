@@ -4,6 +4,7 @@ import (
 	"github.com/agopalakrishnan/teams360/backend/application/services"
 	"github.com/agopalakrishnan/teams360/backend/domain/organization"
 	"github.com/agopalakrishnan/teams360/backend/domain/user"
+	"github.com/agopalakrishnan/teams360/backend/interfaces/middleware"
 	"github.com/gin-gonic/gin"
 )
 
@@ -17,5 +18,6 @@ func SetupAuthRoutes(router *gin.Engine, userRepo user.Repository, orgRepo organ
 		auth.POST("/login", authHandler.Login)
 		auth.POST("/refresh", authHandler.Refresh)
 		auth.POST("/logout", authHandler.Logout)
+		auth.GET("/me", middleware.JWTAuthMiddleware(jwtService), authHandler.Me)
 	}
 }

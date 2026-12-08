@@ -709,6 +709,19 @@ func (r *HealthCheckRepository) scanSessions(ctx context.Context, query string, 
 	return sessions, nil
 }
 
+// IsTeamActive implements healthcheck.TeamActivityChecker.
+func (r *HealthCheckRepository) IsTeamActive(ctx context.Context, teamID string) (bool, bool, error) {
+	var active bool
+	err := r.db.QueryRowContext(ctx, `SELECT is_active FROM teams WHERE id = $1`, teamID).Scan(&active)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("failed to read team status: %w", err)
+	}
+	return active, true, nil
+}
+
 // IsTeamHealthCheckEnabled implements healthcheck.ParticipationChecker. A NULL flag is
 // treated as enabled, matching team_repository's read of the column.
 func (r *HealthCheckRepository) IsTeamHealthCheckEnabled(ctx context.Context, teamID string) (bool, bool, error) {

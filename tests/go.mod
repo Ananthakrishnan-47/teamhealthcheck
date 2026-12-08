@@ -1,6 +1,6 @@
 module github.com/agopalakrishnan/teams360/tests
 
-go 1.25
+go 1.27.4
 
 require (
 	github.com/fergusstrange/embedded-postgres v1.34.0

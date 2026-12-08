@@ -34,6 +34,8 @@ type SubmitHealthCheckHandler struct {
 	// participation, when the repository supports it, rejects submissions for teams
 	// whose health_check_enabled flag is false.
 	participation healthcheck.ParticipationChecker
+	// activity, when the repository supports it, rejects submissions for deactivated teams.
+	activity healthcheck.TeamActivityChecker
 	// now is the clock period eligibility is decided against. It is always the server's
 	// clock: the command's Date is stored as the session date but never decides which
 	// periods are open.
@@ -56,6 +58,9 @@ func NewSubmitHealthCheckHandlerWithClock(repository healthcheck.Repository, now
 	if pc, ok := repository.(healthcheck.ParticipationChecker); ok {
 		h.participation = pc
 	}
+	if ac, ok := repository.(healthcheck.TeamActivityChecker); ok {
+		h.activity = ac
+	}
 	return h
 }
 
@@ -69,6 +74,17 @@ func (h *SubmitHealthCheckHandler) Handle(cmd SubmitHealthCheckCommand) (*health
 	// Validate command
 	if err := h.validate(cmd); err != nil {
 		return nil, fmt.Errorf("validation failed: %w", err)
+	}
+
+	// A deactivated team keeps its history but takes no new sessions, drafts included.
+	if h.activity != nil {
+		active, found, err := h.activity.IsTeamActive(context.Background(), cmd.TeamID)
+		if err != nil {
+			return nil, &healthcheck.ParticipationLookupError{TeamID: cmd.TeamID, Err: err}
+		}
+		if found && !active {
+			return nil, &healthcheck.TeamInactiveError{TeamID: cmd.TeamID}
+		}
 	}
 
 	// Enrollment gate: applies to individual and post-workshop submissions alike, and to

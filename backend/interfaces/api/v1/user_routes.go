@@ -13,10 +13,10 @@ import (
 func SetupUserRoutes(router *gin.Engine, db *sql.DB, jwtService *services.JWTService) {
 	handler := NewUserHandler(db)
 
-	// User routes - require authentication + same user or manager
+	// User routes - require authentication + own data, or a subordinate for directors/VPs
 	userRoutes := router.Group("/api/v1/users/:userId")
 	userRoutes.Use(middleware.JWTAuthMiddleware(jwtService))
-	userRoutes.Use(middleware.SameUserOrManagerMiddleware("userId"))
+	userRoutes.Use(middleware.SubordinateOrSelfMiddleware("userId", db))
 	{
 		userRoutes.GET("/survey-history", handler.GetUserSurveyHistory)
 	}

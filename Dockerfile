@@ -35,7 +35,7 @@ RUN npm run build
 # -----------------------------------------------------------------------------
 # Stage 3: Build backend binary (cross-compile for target arch)
 # -----------------------------------------------------------------------------
-FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS backend-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS backend-builder
 
 ARG TARGETOS
 ARG TARGETARCH

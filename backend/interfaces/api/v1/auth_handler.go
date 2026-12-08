@@ -9,6 +9,7 @@ import (
 	"github.com/agopalakrishnan/teams360/backend/domain/organization"
 	"github.com/agopalakrishnan/teams360/backend/domain/user"
 	"github.com/agopalakrishnan/teams360/backend/interfaces/dto"
+	"github.com/agopalakrishnan/teams360/backend/interfaces/middleware"
 	"github.com/agopalakrishnan/teams360/backend/pkg/logger"
 	"github.com/agopalakrishnan/teams360/backend/pkg/telemetry"
 	"github.com/gin-gonic/gin"
@@ -165,31 +166,58 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		Details("User authenticated successfully, JWT tokens issued").
 		Success()
 
-	// Fetch hierarchy level permissions to include canTakeSurvey in response
-	canTakeSurvey := false
-	if usr.HierarchyLevelID != "" {
-		if level, err := h.orgRepo.FindHierarchyLevelByID(c.Request.Context(), usr.HierarchyLevelID); err == nil {
-			canTakeSurvey = level.Permissions.CanTakeSurvey
-		}
-	}
-
 	// Return user info with JWT tokens
 	response := dto.LoginResponse{
-		User: dto.UserDTO{
-			ID:             usr.ID,
-			Username:       usr.Username,
-			Email:          usr.Email,
-			FullName:       usr.Name,
-			HierarchyLevel: usr.HierarchyLevelID,
-			TeamIds:        teamIds,
-			CanTakeSurvey:  canTakeSurvey,
-		},
+		User:         h.userDTO(c.Request.Context(), usr, teamIds),
 		AccessToken:  tokenPair.AccessToken,
 		RefreshToken: tokenPair.RefreshToken,
 		ExpiresIn:    tokenPair.ExpiresIn,
 	}
 
 	dto.RespondSuccess(c, http.StatusOK, response)
+}
+
+// userDTO builds the user payload the frontend keeps in its `user` cookie.
+// Login and Me share it so both return the same shape.
+func (h *AuthHandler) userDTO(ctx context.Context, usr *user.User, teamIds []string) dto.UserDTO {
+	canTakeSurvey := false
+	if usr.HierarchyLevelID != "" {
+		if level, err := h.orgRepo.FindHierarchyLevelByID(ctx, usr.HierarchyLevelID); err == nil {
+			canTakeSurvey = level.Permissions.CanTakeSurvey
+		}
+	}
+	return dto.UserDTO{
+		ID:             usr.ID,
+		Username:       usr.Username,
+		Email:          usr.Email,
+		FullName:       usr.Name,
+		HierarchyLevel: usr.HierarchyLevelID,
+		TeamIds:        teamIds,
+		CanTakeSurvey:  canTakeSurvey,
+	}
+}
+
+// Me handles GET /api/v1/auth/me
+//
+// @Summary Get the current user's profile
+// @Description Returns the caller's profile in the same shape as the login response's user (role, team IDs, survey permission), read from the database on every call. The frontend uses it to refresh its stored user after an org sync changes someone's role or pods, without logging out.
+// @Tags Auth
+// @Produce json
+// @Success 200 {object} dto.UserDTO
+// @Failure 401 {object} dto.ErrorResponse "Missing, invalid or expired token, or user no longer exists"
+// @Security BearerAuth
+// @Router /auth/me [get]
+func (h *AuthHandler) Me(c *gin.Context) {
+	ctx := c.Request.Context()
+	userID, _ := middleware.GetUserIDFromContext(c)
+
+	usr, err := h.userRepo.FindByID(ctx, userID)
+	if err != nil || usr == nil {
+		dto.RespondError(c, http.StatusUnauthorized, "User not found")
+		return
+	}
+
+	dto.RespondSuccess(c, http.StatusOK, h.userDTO(ctx, usr, collectTeamIDs(ctx, h.userRepo, usr.ID)))
 }
 
 // Refresh handles token refresh requests

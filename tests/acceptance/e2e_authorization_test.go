@@ -241,17 +241,22 @@ var _ = Describe("E2E: Authorization Security", func() {
 		})
 
 		Context("when a user accesses their own team's data", func() {
-			It("should return 200 OK for user accessing their own team's sessions", func() {
-				// demo user is in team-alpha
+			It("should return 200 OK for a member reading their own team's info", func() {
+				// demo user (seed data) is a member of team-phoenix
+				resp, err := makeAuthenticatedRequest("GET", "/api/v1/teams/team-phoenix/info", teamMemberToken, nil)
+				Expect(err).NotTo(HaveOccurred())
+				defer resp.Body.Close()
+
+				Expect(resp.StatusCode).To(Equal(http.StatusOK), "Member should be able to read their own team's info")
+			})
+
+			It("should return 403 for a member reading every member's sessions (lead-only)", func() {
 				resp, err := makeAuthenticatedRequest("GET", "/api/v1/teams/team-phoenix/sessions", teamMemberToken, nil)
 				Expect(err).NotTo(HaveOccurred())
 				defer resp.Body.Close()
 
-				// Should be 200 or 404 (if no sessions), but NOT 403
-				Expect(resp.StatusCode).To(SatisfyAny(
-					Equal(http.StatusOK),
-					Equal(http.StatusNotFound),
-				), "User should be able to access their own team's sessions")
+				Expect(resp.StatusCode).To(Equal(http.StatusForbidden),
+					"Only the team's lead and reporting chain can read all sessions")
 			})
 		})
 
@@ -319,16 +324,23 @@ var _ = Describe("E2E: Authorization Security", func() {
 		})
 
 		Context("when authenticated user accesses team dashboard for their team", func() {
-			It("should allow team member to access their team's dashboard", func() {
-				// demo user (seed data) is in team-phoenix
+			It("should return 403 for a plain member: the team dashboard is lead-only", func() {
+				// demo user (seed data) is a member of team-phoenix, not its lead
 				resp, err := makeAuthenticatedRequest("GET", "/api/v1/teams/team-phoenix/dashboard/health-summary", teamMemberToken, nil)
 				Expect(err).NotTo(HaveOccurred())
 				defer resp.Body.Close()
 
-				Expect(resp.StatusCode).To(SatisfyAny(
-					Equal(http.StatusOK),
-					Equal(http.StatusNotFound),
-				), "Team member should be able to access their team's dashboard")
+				Expect(resp.StatusCode).To(Equal(http.StatusForbidden), "Team dashboard is for the lead and reporting chain only")
+			})
+
+			It("should allow the team's lead to access its dashboard", func() {
+				leadToken, err := loginAndGetToken("teamlead1", "demo")
+				Expect(err).NotTo(HaveOccurred())
+				resp, err := makeAuthenticatedRequest("GET", "/api/v1/teams/team-phoenix/dashboard/health-summary", leadToken, nil)
+				Expect(err).NotTo(HaveOccurred())
+				defer resp.Body.Close()
+
+				Expect(resp.StatusCode).To(Equal(http.StatusOK), "teamlead1 leads team-phoenix")
 			})
 		})
 

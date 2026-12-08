@@ -1,15 +1,46 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { X, AlertCircle, Loader2, Plus, Trash2, Search } from 'lucide-react';
 import {
   getTeamMembers,
   addTeamMember,
   removeTeamMember,
-  listAllUsers,
+  listUsersLite,
+  listHierarchyLevels,
   type TeamMemberAdmin,
-  type AdminUser,
+  type UserLite,
+  type HierarchyLevel,
 } from '@/lib/api/admin';
+import { getRoleBadgeColor, getRoleLabel } from '@/lib/role-badge';
+
+/**
+ * A person's role, as a compact badge. Colors come from the same mapping the
+ * Users tab uses; the label is text, so color is never the only cue.
+ */
+function RoleBadge({ levels, levelId }: { levels: HierarchyLevel[]; levelId: string | undefined }) {
+  if (!levelId) return null;
+  const label = getRoleLabel(levels, levelId);
+  return (
+    <span
+      className={`shrink-0 px-2 py-0.5 rounded-full text-xs font-medium ${getRoleBadgeColor(levels, levelId)}`}
+      data-testid="role-badge"
+      title={`Role: ${label}`}
+    >
+      {label}
+    </span>
+  );
+}
+
+// Row outlines are inset rings: they add no size, so nothing shifts.
+// - A current member keeps the gray background with a light ring.
+// - The add-list row whose add is saving gets a slightly stronger ring until
+//   the save finishes; no other row is marked.
+// Hover and keyboard focus look different: hover has no ring, focus is a
+// stronger ring on the control itself.
+const SELECTED_ROW = 'bg-gray-50 ring-1 ring-inset ring-indigo-200';
+const PENDING_ROW = 'ring-1 ring-inset ring-indigo-400';
+const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500';
 
 interface TeamMembersModalProps {
   teamId: string;
@@ -30,59 +61,97 @@ export default function TeamMembersModal({
   onMembershipChange,
 }: TeamMembersModalProps) {
   const [members, setMembers] = useState<TeamMemberAdmin[]>([]);
-  const [allUsers, setAllUsers] = useState<AdminUser[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [membersLoading, setMembersLoading] = useState(true);
+  // Everyone who can be added, plus role names for the badges. Loaded once
+  // per dialog: adding or removing a member does not change it.
+  const [users, setUsers] = useState<UserLite[]>([]);
+  const [levels, setLevels] = useState<HierarchyLevel[]>([]);
+  const [usersLoading, setUsersLoading] = useState(true);
+  const [usersError, setUsersError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [adding, setAdding] = useState(false);
+  // The person whose add is saving; their add-list row is outlined.
+  const [pendingAddUserId, setPendingAddUserId] = useState<string | null>(null);
   const [removingUserId, setRemovingUserId] = useState<string | null>(null);
 
-  // Cancels the in-flight load when the team changes, the modal unmounts, or
-  // a newer load supersedes it, so a slow earlier response can never
-  // overwrite fresher data.
-  const loadAbortRef = useRef<AbortController | null>(null);
+  // Each load gets a number; a response is applied only if no newer load (or
+  // unmount, or team change) has started since, so a slow earlier response
+  // can never overwrite fresher data.
+  const membersRequestRef = useRef(0);
+  const usersRequestRef = useRef(0);
 
-  useEffect(() => {
-    loadData();
-    return () => loadAbortRef.current?.abort();
+  const loadMembers = useCallback(async () => {
+    const requestId = ++membersRequestRef.current;
+    try {
+      const res = await getTeamMembers(teamId);
+      if (requestId !== membersRequestRef.current) return;
+      setMembers(res.members || []);
+    } catch (err) {
+      if (requestId !== membersRequestRef.current) return;
+      setError(err instanceof Error ? err.message : 'Failed to load members');
+    } finally {
+      if (requestId === membersRequestRef.current) setMembersLoading(false);
+    }
   }, [teamId]);
 
-  const loadData = async () => {
-    loadAbortRef.current?.abort();
-    const controller = new AbortController();
-    loadAbortRef.current = controller;
-
-    setLoading(true);
-    setError(null);
+  // One request for every user (the lightweight listing), not the paginated
+  // full listing page by page. Role badges are decoration: if the levels fail
+  // to load the picker still works and shows each raw level id on a gray badge.
+  const loadUsers = useCallback(async () => {
+    const requestId = ++usersRequestRef.current;
+    setUsersLoading(true);
+    setUsersError(null);
     try {
-      // The picker needs every user, not just the first page of the paginated
-      // listing, or anyone past the first page could never be added.
-      const [membersRes, users] = await Promise.all([
-        getTeamMembers(teamId),
-        listAllUsers({ signal: controller.signal }),
+      const [usersRes, hierarchyLevels] = await Promise.all([
+        listUsersLite(),
+        listHierarchyLevels().catch((): HierarchyLevel[] => []),
       ]);
-      if (controller.signal.aborted) return;
-      setMembers(membersRes.members || []);
-      setAllUsers(users);
+      if (requestId !== usersRequestRef.current) return;
+      setUsers(usersRes.users ?? []);
+      setLevels(hierarchyLevels);
     } catch (err) {
-      if (controller.signal.aborted) return;
-      setError(err instanceof Error ? err.message : 'Failed to load data');
+      if (requestId !== usersRequestRef.current) return;
+      setUsersError(err instanceof Error ? err.message : 'Failed to load users');
     } finally {
-      if (!controller.signal.aborted) setLoading(false);
+      if (requestId === usersRequestRef.current) setUsersLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    setMembers([]);
+    setMembersLoading(true);
+    setError(null);
+    loadMembers();
+    return () => {
+      membersRequestRef.current++;
+    };
+  }, [loadMembers]);
+
+  useEffect(() => {
+    loadUsers();
+    return () => {
+      usersRequestRef.current++;
+    };
+  }, [loadUsers]);
+
+  // The + button and the person's name both call this. The ref closes the
+  // window before the pending state re-renders, so two quick clicks add once.
+  const addInFlightRef = useRef(false);
 
   const handleAddMember = async (userId: string) => {
-    setAdding(true);
+    if (addInFlightRef.current) return;
+    addInFlightRef.current = true;
+    setPendingAddUserId(userId);
     setError(null);
     try {
       await addTeamMember(teamId, userId);
       onMembershipChange?.();
-      await loadData();
+      await loadMembers();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to add member');
     } finally {
-      setAdding(false);
+      addInFlightRef.current = false;
+      setPendingAddUserId(null);
     }
   };
 
@@ -92,7 +161,7 @@ export default function TeamMembersModal({
     try {
       await removeTeamMember(teamId, userId);
       onMembershipChange?.();
-      await loadData();
+      await loadMembers();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to remove member');
     } finally {
@@ -100,8 +169,13 @@ export default function TeamMembersModal({
     }
   };
 
+  const adding = pendingAddUserId !== null;
+  const levelByUserId = new Map(users.map((u) => [u.id, u.hierarchyLevel]));
   const memberIds = new Set(members.map((m) => m.userId));
-  const availableUsers = allUsers.filter(
+  // The picker also waits for the members, so it never offers someone who is
+  // already on the team.
+  const pickerLoading = usersLoading || membersLoading;
+  const availableUsers = users.filter(
     (u) => !memberIds.has(u.id) && u.fullName.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
@@ -130,13 +204,6 @@ export default function TeamMembersModal({
 
         {/* Body */}
         <div className="p-6">
-          {loading ? (
-            <div className="flex items-center justify-center py-8">
-              <Loader2 className="w-6 h-6 animate-spin text-indigo-600" />
-              <span className="ml-2 text-gray-600">Loading...</span>
-            </div>
-          ) : (
-            <>
               {error && (
                 <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 text-red-600 mt-0.5" />
@@ -146,9 +213,14 @@ export default function TeamMembersModal({
 
               {/* Current Members */}
               <h3 className="text-sm font-medium text-gray-700 mb-2">
-                Current Members ({members.length})
+                Current Members{membersLoading ? '' : ` (${members.length})`}
               </h3>
-              {members.length === 0 ? (
+              {membersLoading ? (
+                <div className="flex items-center py-2 mb-6 text-sm text-gray-500" data-testid="members-loading">
+                  <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+                  <span className="ml-2">Loading members...</span>
+                </div>
+              ) : members.length === 0 ? (
                 <p className="text-sm text-gray-400 italic py-2" data-testid="no-members-msg">
                   No members in this team yet.
                 </p>
@@ -157,19 +229,23 @@ export default function TeamMembersModal({
                   {members.map((member) => (
                     <div
                       key={member.userId}
-                      className="flex items-center justify-between p-3 bg-gray-50 rounded-lg"
+                      className={`flex items-center justify-between p-3 rounded-lg ${SELECTED_ROW}`}
                       data-testid="member-row"
                     >
-                      <div>
-                        <p className="text-sm font-medium text-gray-900">
-                          {member.userName}
-                        </p>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <p className="text-sm font-medium text-gray-900 truncate">
+                            {member.userName}
+                          </p>
+                          <RoleBadge levels={levels} levelId={levelByUserId.get(member.userId)} />
+                        </div>
                         <p className="text-xs text-gray-500">{member.email}</p>
                       </div>
                       <button
                         onClick={() => handleRemoveMember(member.userId)}
                         disabled={removingUserId === member.userId}
-                        className="text-red-500 hover:text-red-700 disabled:opacity-50"
+                        className={`rounded text-red-500 hover:text-red-700 disabled:opacity-50 ${FOCUS_RING}`}
+                        aria-label={`Remove ${member.userName} from team`}
                         data-testid="remove-member-btn"
                         title="Remove member"
                       >
@@ -200,36 +276,71 @@ export default function TeamMembersModal({
                 />
               </div>
               <div className="max-h-48 overflow-y-auto space-y-1">
-                {availableUsers.length === 0 ? (
+                {pickerLoading ? (
+                  <div className="flex items-center py-2 text-sm text-gray-500" data-testid="picker-loading">
+                    <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+                    <span className="ml-2">Loading users...</span>
+                  </div>
+                ) : usersError ? (
+                  <div className="flex items-center gap-2 py-2 text-sm text-red-700" data-testid="picker-error">
+                    <AlertCircle className="w-4 h-4 text-red-600" />
+                    <span>{usersError}</span>
+                    <button
+                      type="button"
+                      onClick={loadUsers}
+                      className={`ml-1 rounded text-indigo-600 underline hover:text-indigo-800 ${FOCUS_RING}`}
+                      data-testid="picker-retry-btn"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                ) : availableUsers.length === 0 ? (
                   <p className="text-sm text-gray-400 italic py-2">
                     {searchQuery ? 'No matching users found.' : 'All users are already members.'}
                   </p>
                 ) : (
-                  availableUsers.slice(0, 10).map((user) => (
-                    <div
-                      key={user.id}
-                      className="flex items-center justify-between p-2 hover:bg-gray-50 rounded-lg"
-                      data-testid="available-user-row"
-                    >
-                      <div>
-                        <p className="text-sm text-gray-900">{user.fullName}</p>
-                        <p className="text-xs text-gray-500">{user.email}</p>
-                      </div>
-                      <button
-                        onClick={() => handleAddMember(user.id)}
-                        disabled={adding}
-                        className="text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
-                        data-testid="add-member-btn"
-                        title="Add to team"
+                  availableUsers.slice(0, 10).map((user) => {
+                    const pending = pendingAddUserId === user.id;
+                    return (
+                      <div
+                        key={user.id}
+                        className={`flex items-center justify-between p-2 rounded-lg ${pending ? PENDING_ROW : 'hover:bg-gray-50'}`}
+                        data-testid="available-user-row"
+                        data-pending={pending ? 'true' : undefined}
+                        aria-busy={pending || undefined}
                       >
-                        <Plus className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))
+                        {/* A sibling of the + button, not its parent or the row, so one
+                            click reaches exactly one handler. */}
+                        <button
+                          type="button"
+                          onClick={() => handleAddMember(user.id)}
+                          disabled={adding}
+                          className={`min-w-0 flex-1 rounded text-left disabled:opacity-50 ${FOCUS_RING}`}
+                          data-testid="add-member-name-btn"
+                          aria-label={`Add ${user.fullName} to team`}
+                        >
+                          <span className="flex items-center gap-2">
+                            <span className="text-sm text-gray-900 truncate">{user.fullName}</span>
+                            <RoleBadge levels={levels} levelId={user.hierarchyLevel} />
+                          </span>
+                          <span className="block text-xs text-gray-500">{user.email}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAddMember(user.id)}
+                          disabled={adding}
+                          className={`ml-2 rounded text-indigo-600 hover:text-indigo-800 disabled:opacity-50 ${FOCUS_RING}`}
+                          data-testid="add-member-btn"
+                          title="Add to team"
+                          aria-label={`Add ${user.fullName} to team`}
+                        >
+                          <Plus className="w-4 h-4" />
+                        </button>
+                      </div>
+                    );
+                  })
                 )}
               </div>
-            </>
-          )}
         </div>
 
         {/* Footer */}

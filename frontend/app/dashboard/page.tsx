@@ -12,8 +12,10 @@ import { AlertCircle } from 'lucide-react';
 import { getTeamSubmissionStatus, getAssessmentPeriods, checkSurveyEligibility, TeamSubmissionStatus } from '@/lib/api/health-checks';
 import { API_BASE_URL } from '@/lib/api/client';
 import { getAssessmentPeriod, getCurrentYearPeriods, describePeriodOptions, parseAssessmentPeriod, toCadence, formatPeriodLabel, formatMonthYear } from '@/lib/assessment-period';
-import { getTeamInfoCached } from '@/lib/api/teams';
+import { getTeamInfoCached, getLedTeams, LedTeam } from '@/lib/api/teams';
 import { formatScore } from '@/lib/format';
+import { buildActionItemRows } from '@/lib/action-items-export';
+import { excludePostWorkshop } from '@/lib/individual-responses';
 import { RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, LineChart, Line, ResponsiveContainer } from 'recharts';
 import OnboardingModal from '@/components/OnboardingModal';
 import ActionItemsTab from '@/components/ActionItemsTab';
@@ -92,7 +94,10 @@ export default function DashboardPage() {
   const [submissionStatus, setSubmissionStatus] = useState<TeamSubmissionStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [responseView, setResponseView] = useState<'matrix' | 'cards'>('matrix');
-  const [teamOptions, setTeamOptions] = useState<{id: string, name: string}[]>([]);
+  // Pods this user is the assigned lead of, active first (from /me/led-teams).
+  const [teamOptions, setTeamOptions] = useState<LedTeam[]>([]);
+  // True once led pods have loaded and there are none.
+  const [noLedTeams, setNoLedTeams] = useState(false);
   const [teamMembers, setTeamMembers] = useState<{id: string, name: string}[]>([]);
   const [brandingName, setBrandingName] = useState<string>('');
   const [brandingLogo, setBrandingLogo] = useState<string | null>(null);
@@ -129,41 +134,28 @@ export default function DashboardPage() {
       })
       .catch(() => {});
 
-    // Get the team ID from user's first team
-    if (currentUser.teamIds && currentUser.teamIds.length > 0) {
-      const firstTeamId = currentUser.teamIds[0];
-      setTeamId(firstTeamId);
-      fetchDashboardData(firstTeamId, '');
-      // Fetch team info for cadence, members, and submission status
-      getTeamInfoCached(firstTeamId)
-        .then((teamInfo) => {
-          setTeamMembers(teamInfo.members.map(m => ({ id: m.id, name: m.fullName })));
-          setTeamCadence(teamInfo.cadence);
-          const currentPeriod = getAssessmentPeriod(new Date(), toCadence(teamInfo.cadence));
-          setAutoTakeSurveyPeriod(currentPeriod);
-          setTakeSurveyPeriod(currentPeriod);
-          return getTeamSubmissionStatus(firstTeamId, currentPeriod);
-        })
-        .catch(() => {
-          // Fallback: use default cadence if team info fetch fails; clear stale members
-          setTeamMembers([]);
-          const currentPeriod = getAssessmentPeriod(new Date());
-          return getTeamSubmissionStatus(firstTeamId, currentPeriod);
-        })
-        .then(setSubmissionStatus)
-        .catch((err) => console.error('Failed to fetch submission status:', err));
-
-      // Fetch team names for multi-team selector
-      if (currentUser.teamIds.length > 1) {
-        Promise.all(
-          currentUser.teamIds.map((tid: string) =>
-            getTeamInfoCached(tid).then(info => ({ id: info.id, name: info.name })).catch(() => ({ id: tid, name: tid }))
-          )
-        ).then(setTeamOptions);
-      }
-    } else {
-      setLoading(false);
-    }
+    // The selector lists only pods this user leads, read from the backend on
+    // every load. Not the cookie's teamIds: those include pods the user is
+    // only a member of, and they go stale after an org sync until re-login.
+    // The backend returns active pods first, so [0] is an active led pod when
+    // one exists; a pod the user is only a member of is never a fallback.
+    getLedTeams()
+      .then((led) => {
+        setTeamOptions(led);
+        if (led.length === 0) {
+          setNoLedTeams(true);
+          setLoading(false);
+          return;
+        }
+        setTeamId(led[0].id);
+        fetchDashboardData(led[0].id, '');
+        loadTeamContext(led[0].id);
+      })
+      .catch((err) => {
+        console.error('Failed to fetch led teams:', err);
+        setError('Unable to load your pods. Please refresh the page.');
+        setLoading(false);
+      });
   }, [router]);
 
   // Fetch assessment period options from database
@@ -300,6 +292,27 @@ export default function DashboardPage() {
     }
   };
 
+  // Loads members, cadence and submission status for the selected pod.
+  const loadTeamContext = (selectedTeamId: string) => {
+    getTeamInfoCached(selectedTeamId)
+      .then((teamInfo) => {
+        setTeamMembers(teamInfo.members.map(m => ({ id: m.id, name: m.fullName })));
+        setTeamCadence(teamInfo.cadence);
+        const currentPeriod = getAssessmentPeriod(new Date(), toCadence(teamInfo.cadence));
+        setAutoTakeSurveyPeriod(currentPeriod);
+        setTakeSurveyPeriod(currentPeriod);
+        return getTeamSubmissionStatus(selectedTeamId, currentPeriod);
+      })
+      .catch(() => {
+        // Fallback: use default cadence if team info fetch fails; clear stale members
+        setTeamMembers([]);
+        const currentPeriod = getAssessmentPeriod(new Date());
+        return getTeamSubmissionStatus(selectedTeamId, currentPeriod);
+      })
+      .then(setSubmissionStatus)
+      .catch((err) => console.error('Failed to fetch submission status:', err));
+  };
+
   const handleTeamChange = (newTeamId: string) => {
     // Clear stale data before switching so a failed reload doesn't show old team's data
     setHealthSummary([]);
@@ -311,23 +324,15 @@ export default function DashboardPage() {
     setTeamId(newTeamId);
     setSelectedPeriod('');
     fetchDashboardData(newTeamId, '');
-    // Re-fetch team info (members + submission status) for the new team
-    getTeamInfoCached(newTeamId)
-      .then((teamInfo) => {
-        setTeamMembers(teamInfo.members.map(m => ({ id: m.id, name: m.fullName })));
-        setTeamCadence(teamInfo.cadence);
-        const currentPeriod = getAssessmentPeriod(new Date(), toCadence(teamInfo.cadence));
-        setAutoTakeSurveyPeriod(currentPeriod);
-        setTakeSurveyPeriod(currentPeriod);
-        return getTeamSubmissionStatus(newTeamId, currentPeriod);
-      })
-      .catch(() => {
-        const currentPeriod = getAssessmentPeriod(new Date());
-        return getTeamSubmissionStatus(newTeamId, currentPeriod);
-      })
-      .then(setSubmissionStatus)
-      .catch((err) => console.error('Failed to fetch submission status:', err));
+    loadTeamContext(newTeamId);
   };
+
+  const activeLedTeams = teamOptions.filter((t) => t.isActive);
+  const inactiveLedTeams = teamOptions.filter((t) => !t.isActive);
+  const selectedTeam = teamOptions.find((t) => t.id === teamId);
+  // An inactive pod is history only: it can be viewed but takes no new surveys
+  // (the backend rejects them too).
+  const selectedTeamInactive = selectedTeam ? !selectedTeam.isActive : false;
 
   const handleLogout = async () => {
     await logout();
@@ -424,20 +429,28 @@ export default function DashboardPage() {
     return options.includes(takeSurveyPeriod) ? options : [takeSurveyPeriod, ...options];
   }, [teamCadence, takeSurveyPeriod]);
 
-  const matrixDims = useMemo(
-    () => individualResponses[0]?.responses || [],
+  // What the Individual Responses tab shows: members' own surveys. The team
+  // lead's post-workshop survey is excluded here, and so from the averages.
+  // The Excel export still reads the full `individualResponses`.
+  const memberResponses = useMemo(
+    () => excludePostWorkshop(individualResponses),
     [individualResponses]
+  );
+
+  const matrixDims = useMemo(
+    () => memberResponses[0]?.responses || [],
+    [memberResponses]
   );
 
   const matrixDimAvgs = useMemo(
     () => matrixDims.map((dim) => {
-      const scores = individualResponses.map(
+      const scores = memberResponses.map(
         (r) => r.responses.find((resp) => resp.dimensionId === dim.dimensionId)?.score ?? 0
       );
       const nonZero = scores.filter((s) => s > 0);
       return nonZero.length > 0 ? nonZero.reduce((a, b) => a + b, 0) / nonZero.length : 0;
     }),
-    [matrixDims, individualResponses]
+    [matrixDims, memberResponses]
   );
 
   // Breakdown view: percentage bars sorted worst-first
@@ -478,6 +491,28 @@ export default function DashboardPage() {
   );
 
   if (!user) return null;
+
+  if (noLedTeams) {
+    return (
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center px-4">
+        <div data-testid="no-led-teams" className="bg-white rounded-lg shadow p-8 max-w-md text-center">
+          <h1 className="text-xl font-semibold text-gray-900 mb-2">No pods to lead</h1>
+          <p className="text-gray-600 mb-6">
+            You are not the assigned lead of any pod, so there is no team dashboard to show.
+            You can still take surveys for the pods you belong to.
+          </p>
+          <div className="flex justify-center gap-3">
+            <button onClick={() => router.push('/home')} className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">
+              Go to Home
+            </button>
+            <button onClick={handleLogout} className="px-4 py-2 bg-gray-100 text-gray-800 rounded-lg hover:bg-gray-200">
+              Log out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const userLevel = getHierarchyLevel(user.hierarchyLevelId || '');
   const userPermissions = getUserPermissions(user);
@@ -555,24 +590,13 @@ export default function DashboardPage() {
     // Sheet 4: Action items
     const { listActionItems } = await import('@/lib/api/action-items');
     const actionItems = await listActionItems(teamId).catch(() => []);
-    const actionRows = actionItems.map(a => ({
-      Title: a.title,
-      Dimension: a.dimensionName || '',
-      Status: a.status === 'in_progress' ? 'In Progress' : a.status === 'done' ? 'Done' : 'Open',
-      'Assigned To': a.assigneeName || '',
-      'Due Date': a.dueDate ? new Date(a.dueDate).toLocaleDateString() : '',
-      Description: a.description || '',
-      'Created By': a.createdByName || '',
-      'Created At': new Date(a.createdAt).toLocaleDateString(),
-    }));
+    const actionRows = buildActionItemRows(actionItems);
     const actionsSheet = XLSX.utils.json_to_sheet(actionRows.length > 0 ? actionRows : [{ Title: 'No action items' }]);
-
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, summarySheet, 'Summary');
     XLSX.utils.book_append_sheet(wb, responsesSheet, 'Individual Responses');
     XLSX.utils.book_append_sheet(wb, distributionSheet, 'Distribution');
     XLSX.utils.book_append_sheet(wb, actionsSheet, 'Action Items');
-
     const fileName = `health-check-${teamName.replace(/\s+/g, '-').toLowerCase()}-${periodLabel.replace(/\s+/g, '-').toLowerCase()}.xlsx`;
     XLSX.writeFile(wb, fileName);
   };
@@ -606,15 +630,38 @@ export default function DashboardPage() {
                     onChange={(e) => handleTeamChange(e.target.value)}
                     className="ml-2 px-2 py-1 text-sm border border-gray-300 rounded-lg text-gray-700 focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
                   >
-                    {teamOptions.map((t) => (
-                      <option key={t.id} value={t.id}>{t.name}</option>
-                    ))}
+                    {activeLedTeams.length > 0 && (
+                      <optgroup label="Current pods">
+                        {activeLedTeams.map((t) => (
+                          <option key={t.id} value={t.id}>{t.name}</option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {inactiveLedTeams.length > 0 && (
+                      <optgroup label="Inactive pods (history)">
+                        {inactiveLedTeams.map((t) => (
+                          <option key={t.id} value={t.id}>{t.name} (Inactive)</option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
+                )}
+                {teamOptions.length === 1 && (
+                  <span data-testid="led-team-name" className="text-gray-700 font-medium">{teamOptions[0].name}</span>
+                )}
+                {selectedTeam && !selectedTeam.isActive && (
+                  <span
+                    data-testid="inactive-pod-badge"
+                    className="px-2 py-0.5 text-xs font-medium rounded-full bg-gray-200 text-gray-700"
+                  >
+                    Inactive pod: history only
+                  </span>
                 )}
               </div>
             </div>
 
             <div className="flex items-center gap-4 flex-wrap">
+              {!selectedTeamInactive && (<>
               {/* Take Survey Button */}
               <button
                 onClick={() => setPendingSurveyType('individual')}
@@ -645,6 +692,7 @@ export default function DashboardPage() {
                   Post-Workshop Survey
                 </button>
               )}
+              </>)}
 
               <div className="relative">
                 <button
@@ -995,7 +1043,7 @@ export default function DashboardPage() {
                   <div data-testid="responses-section">
                     <div className="flex justify-between items-center mb-6">
                       <h2 className="text-xl font-semibold text-gray-900">Individual Team Responses</h2>
-                      {individualResponses.length > 0 && (
+                      {memberResponses.length > 0 && (
                         <div className="flex items-center gap-1 bg-gray-100 p-1 rounded-lg">
                           <button
                             data-testid="matrix-view-btn"
@@ -1026,7 +1074,7 @@ export default function DashboardPage() {
                     </div>
 
 
-                    {individualResponses.length > 0 ? (
+                    {memberResponses.length > 0 ? (
                       <>
                         {responseView === 'matrix' ? (
                           /* Matrix View */
@@ -1051,7 +1099,7 @@ export default function DashboardPage() {
                                   </tr>
                                 </thead>
                                 <tbody>
-                                  {individualResponses.map((response, idx) => {
+                                  {memberResponses.map((response, idx) => {
                                     return (
                                       <tr
                                         key={idx}
@@ -1199,24 +1247,24 @@ export default function DashboardPage() {
                             <div className="flex justify-end">
                               <button
                                 onClick={() =>
-                                  collapsedCards.size === individualResponses.length
+                                  collapsedCards.size === memberResponses.length
                                     ? setCollapsedCards(new Set())
-                                    : setCollapsedCards(new Set(individualResponses.map((_, i) => i)))
+                                    : setCollapsedCards(new Set(memberResponses.map((_, i) => i)))
                                 }
                                 className="flex items-center gap-1.5 text-xs text-indigo-600 hover:text-indigo-800 font-medium transition-colors"
                               >
                                 <ChevronDown
                                   className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                                    collapsedCards.size === individualResponses.length ? '' : 'rotate-180'
+                                    collapsedCards.size === memberResponses.length ? '' : 'rotate-180'
                                   }`}
                                 />
-                                {collapsedCards.size === individualResponses.length
+                                {collapsedCards.size === memberResponses.length
                                   ? 'Expand all'
                                   : 'Collapse all'}
                               </button>
                             </div>
 
-                            {individualResponses.map((response, idx) => {
+                            {memberResponses.map((response, idx) => {
                               const isCollapsed = collapsedCards.has(idx);
                               const toggle = () =>
                                 setCollapsedCards((prev) => {

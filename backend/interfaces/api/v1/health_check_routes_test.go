@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"context"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -21,7 +22,7 @@ func TestSetupHealthCheckRoutes_StaticEligibilityRouteCoexistsWithTheIDWildcard(
 			t.Fatalf("registering the health check routes panicked: %v", recovered)
 		}
 	}()
-	SetupHealthCheckRoutes(router, nil, nil, services.NewJWTService(), nil)
+	SetupHealthCheckRoutes(router, nil, nil, services.NewJWTService(), nil, denyAllTeamAccess{})
 
 	registered := map[string]bool{}
 	for _, route := range router.Routes() {
@@ -36,4 +37,16 @@ func TestSetupHealthCheckRoutes_StaticEligibilityRouteCoexistsWithTheIDWildcard(
 			t.Errorf("route %q is not registered", want)
 		}
 	}
+}
+
+// denyAllTeamAccess is a TeamAccessChecker that grants nothing, for tests that only need the
+// routes registered.
+type denyAllTeamAccess struct{}
+
+func (denyAllTeamAccess) CanReadMemberData(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
+func (denyAllTeamAccess) CanReadLeadData(context.Context, string, string) (bool, error) {
+	return false, nil
 }

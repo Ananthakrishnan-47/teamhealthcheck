@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -178,6 +179,27 @@ func (h *TeamHandler) ListTeams(c *gin.Context) {
 		return
 	}
 
+	// Everyone except system admins only sees teams they belong to or supervise.
+	if level, _ := c.Get("hierarchyLevel"); level != "level-admin" {
+		userID, _ := c.Get("userID")
+		ids, err := h.teamRepo.FindAccessibleTeamIDs(c.Request.Context(), fmt.Sprint(userID))
+		if err != nil {
+			dto.RespondErrorWithDetails(c, http.StatusInternalServerError, "Failed to fetch teams", err.Error())
+			return
+		}
+		allowed := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			allowed[id] = true
+		}
+		visible := teams[:0]
+		for _, tm := range teams {
+			if allowed[tm.ID] {
+				visible = append(visible, tm)
+			}
+		}
+		teams = visible
+	}
+
 	// Convert to DTOs
 	teamSummaries := make([]dto.TeamSummary, len(teams))
 	for i, tm := range teams {
@@ -206,6 +228,34 @@ func (h *TeamHandler) ListTeams(c *gin.Context) {
 	dto.RespondSuccess(c, http.StatusOK, response)
 }
 
+// ListLedTeams handles GET /api/v1/me/led-teams
+//
+// @Summary List the pods the caller leads
+// @Description Returns the pods the caller is the assigned lead of (teams.team_lead_id), active ones first, then inactive ones. Being a member of a pod does not make it a led pod. Read from the database on every call, so an org sync is reflected without logging out.
+// @Tags Teams
+// @Produce json
+// @Success 200 {object} dto.LedTeamsResponse
+// @Failure 401 {object} dto.ErrorResponse "Missing, invalid or expired token"
+// @Failure 500 {object} dto.ErrorResponse "Failed to fetch led teams"
+// @Security BearerAuth
+// @Router /me/led-teams [get]
+func (h *TeamHandler) ListLedTeams(c *gin.Context) {
+	userID, _ := c.Get("userID")
+	uid, _ := userID.(string)
+
+	teams, err := h.teamRepo.FindLedTeams(c.Request.Context(), uid)
+	if err != nil {
+		dto.RespondErrorWithDetails(c, http.StatusInternalServerError, "Failed to fetch led teams", err.Error())
+		return
+	}
+
+	resp := dto.LedTeamsResponse{Teams: make([]dto.LedTeam, len(teams))}
+	for i, t := range teams {
+		resp.Teams[i] = dto.LedTeam{ID: t.ID, Name: t.Name, IsActive: t.IsActive, DeactivatedAt: t.DeactivatedAt}
+	}
+	dto.RespondSuccess(c, http.StatusOK, resp)
+}
+
 // SetupTeamRoutes registers team-related routes
 // All team routes require JWT authentication
 // Team-specific routes require team membership or manager+ privileges
@@ -221,10 +271,19 @@ func SetupTeamRoutes(router *gin.Engine, healthCheckRepo healthcheck.Repository,
 
 		// Team-specific routes require team membership or manager+ privileges
 		teamSpecific := teams.Group("/:teamId")
-		teamSpecific.Use(middleware.TeamMembershipMiddleware("teamId"))
+		teamSpecific.Use(middleware.TeamMembershipMiddleware("teamId", teamRepo))
 		{
-			teamSpecific.GET("/sessions", handler.GetTeamSessions)
+			// Every member's sessions are lead-only data.
+			teamSpecific.GET("/sessions", middleware.LeadAccessMiddleware("teamId", teamRepo), handler.GetTeamSessions)
 			teamSpecific.GET("/info", handler.GetTeamInfo)
 		}
+	}
+
+	// The caller's own current assignments, read from the database on every
+	// request so a sync is reflected without logging out.
+	me := router.Group("/api/v1/me")
+	me.Use(middleware.JWTAuthMiddleware(jwtService))
+	{
+		me.GET("/led-teams", handler.ListLedTeams)
 	}
 }

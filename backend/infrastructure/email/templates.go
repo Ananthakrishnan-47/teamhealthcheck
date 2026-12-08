@@ -3,6 +3,7 @@ package email
 import (
 	"fmt"
 	"html"
+	"os"
 	"strings"
 )
 
@@ -212,4 +213,76 @@ func RenderTeamSummaryEmail(data TeamSummaryEmailData) string {
 </table>
 </body>
 </html>`, escapedTeamName, escapedPeriod, escapedSubmittedBy, rows.String())
+}
+
+// DefaultAppBaseURL is where the "view details" link in notification emails
+// points when APP_BASE_URL is not set.
+const DefaultAppBaseURL = "https://teams360.int.ccs.guidewire.net"
+
+// AppLoginURL returns the login page link used in notification emails. Set
+// APP_BASE_URL to point other environments at their own host.
+func AppLoginURL() string {
+	base := strings.TrimRight(strings.TrimSpace(os.Getenv("APP_BASE_URL")), "/")
+	if base == "" {
+		base = DefaultAppBaseURL
+	}
+	return base + "/login"
+}
+
+// PostWorkshopCompletedEmailData holds data for the email sent to the person a
+// team lead reports to once the lead completes the pod's post-workshop survey.
+type PostWorkshopCompletedEmailData struct {
+	RecipientName    string
+	TeamName         string
+	AssessmentPeriod string
+	SubmittedBy      string
+	LoginURL         string
+}
+
+// PostWorkshopCompletedSubject is the subject line for that email.
+func PostWorkshopCompletedSubject(teamName string) string {
+	return "Teams360 — Post-Workshop Survey Completed (" + teamName + ")"
+}
+
+// RenderPostWorkshopCompletedEmail renders the "post-workshop survey completed"
+// notification: a short message and a link to log in and view the details.
+func RenderPostWorkshopCompletedEmail(data PostWorkshopCompletedEmailData) string {
+	return fmt.Sprintf(`<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8"></head>
+<body style="margin:0;padding:0;background:#F3F4F6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+<table width="100%%" cellpadding="0" cellspacing="0" style="background:#F3F4F6;padding:24px 0;">
+<tr><td align="center">
+<table width="600" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:8px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,0.1);">
+  <tr><td style="background:#7C3AED;padding:24px 32px;">
+    <h1 style="margin:0;color:#fff;font-size:20px;">Teams360</h1>
+    <p style="margin:4px 0 0;color:#DDD6FE;font-size:14px;">Post-Workshop Survey Completed</p>
+  </td></tr>
+  <tr><td style="padding:24px 32px;">
+    <p style="margin:0 0 16px;color:#374151;">Hi %s,</p>
+    <p style="margin:0 0 16px;color:#374151;">
+      The post-workshop survey for pod - <strong>%s</strong> is completed for %s.
+    </p>
+    <p style="margin:0 0 24px;color:#6B7280;font-size:14px;">Submitted by: %s</p>
+    <p style="margin:0 0 24px;">
+      <a href="%s" style="display:inline-block;padding:10px 20px;background:#7C3AED;color:#fff;text-decoration:none;border-radius:6px;font-size:14px;font-weight:600;">Click here to view details</a>
+    </p>
+    <p style="margin:0;color:#6B7280;font-size:13px;">Or open this link in your browser: <a href="%s" style="color:#7C3AED;">%s</a></p>
+    <p style="margin:24px 0 0;color:#9CA3AF;font-size:12px;">This is an automated notification. Log in to Teams360 to view the full results.</p>
+  </td></tr>
+  <tr><td style="background:#F9FAFB;padding:16px 32px;text-align:center;">
+    <p style="margin:0;color:#9CA3AF;font-size:11px;">Teams360 — Team Health Check Platform</p>
+  </td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>`,
+		html.EscapeString(data.RecipientName),
+		html.EscapeString(data.TeamName),
+		html.EscapeString(data.AssessmentPeriod),
+		html.EscapeString(data.SubmittedBy),
+		html.EscapeString(data.LoginURL),
+		html.EscapeString(data.LoginURL),
+		html.EscapeString(data.LoginURL))
 }

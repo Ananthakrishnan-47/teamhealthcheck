@@ -17,6 +17,7 @@ import { listPodActionItems, ActionItem } from '@/lib/api/action-items';
 import { useManagerActionSummary } from '@/lib/useManagerActionSummary';
 import PodActionBoard from '@/components/PodActionBoard';
 import * as XLSX from 'xlsx';
+import { buildActionItemRows } from '@/lib/action-items-export';
 import DocsLink from '@/components/DocsLink';
 
 // Types matching backend API response
@@ -425,27 +426,16 @@ export default function ManagerPage() {
     const { listActionItems } = await import('@/lib/api/action-items');
     const allActionItems = await Promise.all(
       dashboardData.teams.map(t =>
-        listActionItems(t.teamId).then(items => items.map(a => ({ ...a, teamName: t.teamName }))).catch(() => [])
+        listActionItems(t.teamId).catch((): ActionItem[] => [])
       )
     );
-    const actionRows = allActionItems.flat().map(a => ({
-      Team: a.teamName,
-      Title: a.title,
-      Dimension: a.dimensionName || '',
-      Status: a.status === 'in_progress' ? 'In Progress' : a.status === 'done' ? 'Done' : 'Open',
-      'Assigned To': a.assigneeName || '',
-      'Due Date': a.dueDate ? new Date(a.dueDate).toLocaleDateString() : '',
-      Description: a.description || '',
-      'Created By': a.createdByName || '',
-      'Created At': new Date(a.createdAt).toLocaleDateString(),
-    }));
+    const actionGroups = dashboardData.teams.map((t, i) => ({ teamName: t.teamName, items: allActionItems[i] }));
+    const actionRows = actionGroups.flatMap(g => buildActionItemRows(g.items, g.teamName));
     const actionsSheet = XLSX.utils.json_to_sheet(actionRows.length > 0 ? actionRows : [{ Title: 'No action items' }]);
-
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, teamsSheet, 'Team Summary');
     XLSX.utils.book_append_sheet(wb, dimensionsSheet, 'Dimension Breakdown');
     XLSX.utils.book_append_sheet(wb, actionsSheet, 'Action Items');
-
     const fileName = `health-check-manager-${periodLabel.replace(/\s+/g, '-').toLowerCase()}.xlsx`;
     XLSX.writeFile(wb, fileName);
   };

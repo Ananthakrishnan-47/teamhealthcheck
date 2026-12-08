@@ -37,9 +37,9 @@ var _ = Describe("Integration: Manager Dashboard API", func() {
 		db, cleanup = testhelpers.SetupTestDatabase()
 
 		// Initialize JWT service and generate a director-level token for tests
-		// Director (level-2) can access any manager's dashboard data
+		// Admin (level-admin) can open any manager; reporting-tree scoping is covered in team_access_test.go
 		jwtService = services.NewJWTService()
-		tokenPair, tokenErr := jwtService.GenerateTokenPair(context.Background(), "test_director", "test_director", "director@test.com", "level-2", nil)
+		tokenPair, tokenErr := jwtService.GenerateTokenPair(context.Background(), "test_director", "test_director", "director@test.com", "level-admin", nil)
 		Expect(tokenErr).NotTo(HaveOccurred())
 		managerToken = tokenPair.AccessToken
 
@@ -49,9 +49,9 @@ var _ = Describe("Integration: Manager Dashboard API", func() {
 		orgRepo := postgres.NewOrganizationRepository(db)
 		trendsService := trends.NewService(db)
 
-		v1.SetupHealthCheckRoutes(router, healthCheckRepo, orgRepo, jwtService, nil)
+		v1.SetupHealthCheckRoutes(router, healthCheckRepo, orgRepo, jwtService, nil, postgres.NewTeamRepository(db))
 		userRepo := postgres.NewUserRepository(db)
-		v1.SetupManagerRoutes(router, healthCheckRepo, trendsService, jwtService, userRepo)
+		v1.SetupManagerRoutes(router, db, healthCheckRepo, trendsService, jwtService, userRepo)
 	})
 
 	AfterEach(func() {

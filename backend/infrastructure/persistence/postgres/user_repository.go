@@ -486,7 +486,7 @@ func (r *UserRepository) FindPage(ctx context.Context, filter user.ListFilter, p
 // without the cost of the team-membership joins used by the full listing.
 func (r *UserRepository) FindAllLite(ctx context.Context) ([]*user.User, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT id, username, full_name, hierarchy_level_id
+		SELECT id, username, full_name, email, hierarchy_level_id
 		FROM users
 		ORDER BY username
 	`)
@@ -498,10 +498,11 @@ func (r *UserRepository) FindAllLite(ctx context.Context) ([]*user.User, error) 
 	var users []*user.User
 	for rows.Next() {
 		var u user.User
-		var hierarchyLevelID sql.NullString
-		if err := rows.Scan(&u.ID, &u.Username, &u.Name, &hierarchyLevelID); err != nil {
+		var email, hierarchyLevelID sql.NullString
+		if err := rows.Scan(&u.ID, &u.Username, &u.Name, &email, &hierarchyLevelID); err != nil {
 			return nil, fmt.Errorf("failed to scan user (lite): %w", err)
 		}
+		u.Email = email.String
 		if hierarchyLevelID.Valid {
 			u.HierarchyLevelID = hierarchyLevelID.String
 		}
@@ -1096,13 +1097,15 @@ func (r *UserRepository) FindTeamIDsForUsers(ctx context.Context, userIDs []stri
 	return result, nil
 }
 
-// FindTeamsWhereUserIsLead retrieves all team IDs where the user is a team lead
+// FindTeamsWhereUserIsLead retrieves the active teams the user is the
+// assigned lead of (see assignedLeadSQL). A stale teams.team_lead_id left
+// behind by a sync must not keep a moved lead on the old team.
 func (r *UserRepository) FindTeamsWhereUserIsLead(ctx context.Context, userID string) ([]string, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT id
-		FROM teams
-		WHERE team_lead_id = $1
-		ORDER BY id
+		SELECT t.id
+		FROM teams t
+		WHERE t.is_active AND `+assignedLeadSQL("$1")+`
+		ORDER BY t.id
 	`, userID)
 
 	if err != nil {

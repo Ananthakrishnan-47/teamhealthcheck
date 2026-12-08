@@ -85,7 +85,7 @@ var _ = Describe("Integration: health check participation gate (PIT-199)", func(
 		router = gin.New()
 		orgRepo := postgres.NewOrganizationRepository(db)
 		hcRepo = postgres.NewHealthCheckRepository(db)
-		v1.SetupHealthCheckRoutes(router, hcRepo, orgRepo, jwtService, nil)
+		v1.SetupHealthCheckRoutes(router, hcRepo, orgRepo, jwtService, nil, postgres.NewTeamRepository(db))
 		v1.SetupAdminRoutes(router, orgRepo, postgres.NewUserRepository(db), postgres.NewTeamRepository(db), hcRepo, jwtService)
 	})
 

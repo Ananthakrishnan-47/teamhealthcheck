@@ -1,6 +1,9 @@
 package middleware
 
 import (
+	"context"
+	"database/sql"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -239,81 +242,45 @@ func ManagerOrAboveMiddleware() gin.HandlerFunc {
 	}
 }
 
-// SameUserOrManagerMiddleware ensures the requesting user is accessing their own data
-// OR has manager or above privileges to view subordinate data
-// The managerId path parameter must match the authenticated user's ID
-// Must be used AFTER JWTAuthMiddleware
-func SameUserOrManagerMiddleware(paramName string) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		log := logger.Get()
-		clientIP := c.ClientIP()
-		requestID := c.GetString("request_id")
-		endpoint := c.Request.URL.Path
-
-		userID, exists := c.Get("userID")
-		if !exists {
-			dto.RespondError(c, http.StatusForbidden, "Access denied: user not authenticated")
-			c.Abort()
-			return
-		}
-
-		targetUserID := c.Param(paramName)
-		hierarchyLevel, hlExists := c.Get("hierarchyLevel")
-		if !hlExists {
-			dto.RespondError(c, http.StatusForbidden, "Access denied: unable to determine user role")
-			c.Abort()
-			return
-		}
-		level := hierarchyLevel.(string)
-
-		// Allow if user is accessing their own data
-		if userID.(string) == targetUserID {
-			c.Next()
-			return
-		}
-
-		// Only directors (level-2) and above (level-1, level-admin) can access other users' data
-		// Managers (level-3) should only access their own data, not other managers' data
-		higherLevelRoles := map[string]bool{
-			"level-1":     true, // VP
-			"level-2":     true, // Director
-			"level-admin": true, // System Admin
-		}
-
-		if higherLevelRoles[level] {
-			// Directors and above can view any manager's data (they oversee managers)
-			// TODO: In a full implementation, we'd verify the target user is actually
-			// a subordinate of the requesting user in the org hierarchy
-			c.Next()
-			return
-		}
-
-		log.Auth("authorization").
-			UserID(userID.(string)).
-			IP(clientIP).
-			RequestID(requestID).
-			Endpoint(endpoint).
-			Reason("access_denied_other_user_data").
-			Details("User attempted to access another user's data without sufficient privileges").
-			Failure()
-		dto.RespondError(c, http.StatusForbidden, "Access denied: cannot access other user's data")
-		c.Abort()
-	}
+// TeamAccessChecker answers team-scoped access questions from the database.
+// team.Repository implements it; the rules live in its SQL, not here.
+type TeamAccessChecker interface {
+	CanReadMemberData(ctx context.Context, teamID, userID string) (bool, error)
+	CanReadLeadData(ctx context.Context, teamID, userID string) (bool, error)
 }
 
-// TeamMembershipMiddleware ensures the user is a member of the team being accessed
-// OR has manager or above privileges
-// The teamId path parameter is used to check membership
-// Must be used AFTER JWTAuthMiddleware
-func TeamMembershipMiddleware(paramName string) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		log := logger.Get()
-		clientIP := c.ClientIP()
-		requestID := c.GetString("request_id")
-		endpoint := c.Request.URL.Path
+// TeamMembershipMiddleware guards member-level team data (team info, action
+// items). The caller must be an active member, the assigned lead, or in the
+// team's supervisor chain, checked in the database on every request: the JWT's
+// teamIds claim is a login-time snapshot that goes stale after an org sync.
+// System admins (level-admin) can access any team.
+// Must be used AFTER JWTAuthMiddleware.
+func TeamMembershipMiddleware(paramName string, checker TeamAccessChecker) gin.HandlerFunc {
+	return teamAccessMiddleware(paramName, checker.CanReadMemberData,
+		"User is not an active member, lead or supervisor of the team",
+		"Access denied: you do not have access to this team")
+}
 
-		userID, exists := c.Get("userID")
-		if !exists {
+// LeadAccessMiddleware guards lead-only team data (the Team Lead dashboard and
+// every member's sessions). Only the team's assigned lead and the people in its
+// supervisor chain pass; ordinary members, whatever their global role, do not.
+// System admins (level-admin) can access any team.
+// Must be used AFTER JWTAuthMiddleware.
+func LeadAccessMiddleware(paramName string, checker TeamAccessChecker) gin.HandlerFunc {
+	return teamAccessMiddleware(paramName, checker.CanReadLeadData,
+		"User is neither the team's lead nor in its supervisor chain",
+		"Access denied: only this team's lead and their reporting chain can view this")
+}
+
+func teamAccessMiddleware(
+	paramName string,
+	allowed func(ctx context.Context, teamID, userID string) (bool, error),
+	denyDetails, denyMessage string,
+) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID, ok := c.Get("userID")
+		uid, isString := userID.(string)
+		if !ok || !isString {
 			dto.RespondError(c, http.StatusForbidden, "Access denied: user not authenticated")
 			c.Abort()
 			return
@@ -325,65 +292,85 @@ func TeamMembershipMiddleware(paramName string) gin.HandlerFunc {
 			return
 		}
 
-		hierarchyLevel, hlExists := c.Get("hierarchyLevel")
-		if !hlExists {
-			dto.RespondError(c, http.StatusForbidden, "Access denied: unable to determine user role")
-			c.Abort()
-			return
-		}
-		level := hierarchyLevel.(string)
-
-		// Manager or above can access any team (in their hierarchy)
-		allowedLevels := map[string]bool{
-			"level-1":     true, // VP/Admin
-			"level-2":     true, // Director
-			"level-3":     true, // Manager
-			"level-admin": true, // System Admin
-		}
-
-		if allowedLevels[level] {
+		if level, _ := c.Get("hierarchyLevel"); level == "level-admin" {
 			c.Next()
 			return
 		}
 
-		// For team members and team leads, check team membership
-		teamIDs, exists := c.Get("teamIDs")
-		if !exists {
-			dto.RespondError(c, http.StatusForbidden, "Access denied: team membership not available")
+		ok, err := allowed(c.Request.Context(), targetTeamID, uid)
+		if err != nil {
+			logger.Get().Error("team access check failed: " + err.Error())
+			dto.RespondError(c, http.StatusInternalServerError, "Failed to verify team access")
 			c.Abort()
 			return
 		}
-
-		teamIDList, ok := teamIDs.([]string)
 		if !ok {
-			dto.RespondError(c, http.StatusForbidden, "Access denied: invalid team membership data")
-			c.Abort()
-			return
-		}
-
-		// Check if user is a member of the target team
-		isMember := false
-		for _, teamID := range teamIDList {
-			if teamID == targetTeamID {
-				isMember = true
-				break
-			}
-		}
-
-		if !isMember {
-			log.Auth("authorization").
-				UserID(userID.(string)).
-				IP(clientIP).
-				RequestID(requestID).
-				Endpoint(endpoint).
+			logger.Get().Auth("authorization").
+				UserID(uid).
+				IP(c.ClientIP()).
+				RequestID(c.GetString("request_id")).
+				Endpoint(c.Request.URL.Path).
 				Reason("team_access_denied").
-				Details("User attempted to access team data they are not a member of").
+				Details(denyDetails).
 				Failure()
-			dto.RespondError(c, http.StatusForbidden, "Access denied: you are not a member of this team")
+			dto.RespondError(c, http.StatusForbidden, denyMessage)
 			c.Abort()
 			return
 		}
 
 		c.Next()
+	}
+}
+
+// SubordinateOrSelfMiddleware limits /managers/:managerId/... routes to the
+// caller's own data, or, for directors and VPs, to people below them in the
+// reports_to tree. Without this, any director or VP could open any other
+// manager's pods by changing the ID in the URL. System admins can open anyone.
+// Must be used AFTER JWTAuthMiddleware.
+func SubordinateOrSelfMiddleware(paramName string, db *sql.DB) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID, _ := c.Get("userID")
+		level, _ := c.Get("hierarchyLevel")
+		target := c.Param(paramName)
+
+		if uid, ok := userID.(string); ok && uid == target {
+			c.Next()
+			return
+		}
+		if level == "level-admin" {
+			c.Next()
+			return
+		}
+		if level == "level-1" || level == "level-2" {
+			var below bool
+			err := db.QueryRowContext(c.Request.Context(), `
+				WITH RECURSIVE below AS (
+					SELECT id FROM users WHERE reports_to = $1
+					UNION
+					SELECT u.id FROM users u JOIN below b ON u.reports_to = b.id
+				)
+				SELECT EXISTS(SELECT 1 FROM below WHERE id = $2)`, userID, target).Scan(&below)
+			if err != nil {
+				logger.Get().Error("subordinate check failed: " + err.Error())
+				dto.RespondError(c, http.StatusInternalServerError, "Failed to verify access")
+				c.Abort()
+				return
+			}
+			if below {
+				c.Next()
+				return
+			}
+		}
+
+		logger.Get().Auth("authorization").
+			UserID(fmt.Sprint(userID)).
+			IP(c.ClientIP()).
+			RequestID(c.GetString("request_id")).
+			Endpoint(c.Request.URL.Path).
+			Reason("access_denied_not_subordinate").
+			Details("User requested manager data for someone outside their reporting tree").
+			Failure()
+		dto.RespondError(c, http.StatusForbidden, "Access denied: user is not in your reporting tree")
+		c.Abort()
 	}
 }

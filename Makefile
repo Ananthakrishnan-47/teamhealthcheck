@@ -432,7 +432,7 @@ status: ## Show project status
 		echo "  Dependencies: $(YELLOW)Not installed (run: make install)$(RESET)"; \
 	fi
 	@echo ""
-	@echo "$(CYAN)Backend (Go 1.25 + Gin + DDD):$(RESET)"
+	@echo "$(CYAN)Backend (Go 1.27.4 + Gin + DDD):$(RESET)"
 	@echo "  Location: ./backend"
 	@if [ -f "backend/go.sum" ]; then \
 		echo "  Dependencies: $(GREEN)Installed$(RESET)"; \

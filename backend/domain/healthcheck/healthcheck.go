@@ -168,6 +168,27 @@ func (e *ParticipationLookupError) Error() string {
 
 func (e *ParticipationLookupError) Unwrap() error { return e.Err }
 
+// CodeTeamInactive is the machine-readable ErrorResponse.Code returned when a submission
+// targets a deactivated team.
+const CodeTeamInactive = "team_inactive"
+
+// TeamInactiveError indicates a submission was rejected because the team has been
+// deactivated. An inactive team keeps its history for reading but takes no new surveys;
+// only an organization sync can reactivate it.
+type TeamInactiveError struct {
+	TeamID string
+}
+
+func (e *TeamInactiveError) Error() string {
+	return "This pod is inactive. Its past results can still be viewed, but it can't take new surveys."
+}
+
+// TeamActivityChecker reports whether a team is active. found is false when the team does
+// not exist; callers keep their existing behavior then.
+type TeamActivityChecker interface {
+	IsTeamActive(ctx context.Context, teamID string) (active bool, found bool, err error)
+}
+
 // ParticipationChecker reports whether a team currently participates in health checks.
 // found is false when the team does not exist; callers keep their existing behavior then.
 type ParticipationChecker interface {

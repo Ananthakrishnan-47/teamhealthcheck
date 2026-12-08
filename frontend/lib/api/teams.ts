@@ -38,6 +38,24 @@ export async function getTeamInfo(teamId: string): Promise<TeamInfo> {
   return handleResponse<TeamInfo>(response);
 }
 
+/** A pod the signed-in user is the assigned lead of. */
+export interface LedTeam {
+  id: string;
+  name: string;
+  isActive: boolean;
+  deactivatedAt?: string;
+}
+
+/**
+ * Fetches the pods the signed-in user leads, active ones first. Read from the
+ * database on every call; membership in a pod does not make it a led pod.
+ */
+export async function getLedTeams(): Promise<LedTeam[]> {
+  const response = await apiRequest(`${API_BASE_URL}/api/v1/me/led-teams`);
+  const data = await handleResponse<{ teams: LedTeam[] }>(response);
+  return data.teams ?? [];
+}
+
 /**
  * Cache for team info to avoid repeated API calls
  */

@@ -1,191 +1,324 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import TeamMembersModal from '../TeamMembersModal';
+import { getRoleBadgeColor } from '@/lib/role-badge';
 
 const getTeamMembers = vi.fn();
 const addTeamMember = vi.fn();
 const removeTeamMember = vi.fn();
+const listUsersLite = vi.fn();
 const listAllUsers = vi.fn();
+const listHierarchyLevels = vi.fn();
 
 vi.mock('@/lib/api/admin', () => ({
   getTeamMembers: (...a: unknown[]) => getTeamMembers(...a),
   addTeamMember: (...a: unknown[]) => addTeamMember(...a),
   removeTeamMember: (...a: unknown[]) => removeTeamMember(...a),
+  listUsersLite: (...a: unknown[]) => listUsersLite(...a),
+  // The paginated full listing must no longer be used by this dialog.
   listAllUsers: (...a: unknown[]) => listAllUsers(...a),
+  listHierarchyLevels: (...a: unknown[]) => listHierarchyLevels(...a),
 }));
 
-import TeamMembersModal from '../TeamMembersModal';
+const LEVELS = [
+  { id: 'level-1', name: 'VP' },
+  { id: 'level-2', name: 'Director' },
+  { id: 'level-3', name: 'Manager' },
+  { id: 'level-4', name: 'Team Lead' },
+  { id: 'level-5', name: 'Team Member' },
+];
 
-const user = (id: string, fullName = `User ${id}`) => ({ id, fullName, email: `${id}@x.com` });
+const user = (id: string, fullName: string, hierarchyLevel: string) => ({
+  id,
+  username: id,
+  fullName,
+  email: `${id}@test.com`,
+  hierarchyLevel,
+});
+
+const VERA = user('vp1', 'Vera VP', 'level-1');
+const DAN = user('dir1', 'Dan Director', 'level-2');
+const MIA = user('mgr1', 'Mia Manager', 'level-3');
+const LEE = user('lead1', 'Lee Lead', 'level-4');
+const DEV = user('dev1', 'Dev Member', 'level-5');
+const ALL_USERS = [VERA, DAN, MIA, LEE, DEV];
+
+const member = (u: (typeof ALL_USERS)[number]) => ({ userId: u.id, userName: u.fullName, email: u.email });
+const membersResponse = (...us: (typeof ALL_USERS)[number][]) => ({ members: us.map(member), total: us.length });
+
+/** A promise the test settles by hand, to hold a request open. */
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const renderModal = (onMembershipChange = vi.fn()) =>
+  render(<TeamMembersModal teamId="t1" teamName="Kabini" onClose={vi.fn()} onMembershipChange={onMembershipChange} />);
+
+const availableRows = () => screen.queryAllByTestId('available-user-row');
+const availableRow = (name: string) => availableRows().find((r) => within(r).queryByText(name)) as HTMLElement;
+const memberRow = (name: string) =>
+  screen.queryAllByTestId('member-row').find((r) => within(r).queryByText(name)) as HTMLElement | undefined;
+const isPending = (row: HTMLElement) => row.getAttribute('data-pending') === 'true';
+
+const CLICK_TARGETS = [
+  { name: 'the person’s name', testId: 'add-member-name-btn' },
+  { name: 'the + button', testId: 'add-member-btn' },
+];
 
 beforeEach(() => {
   vi.clearAllMocks();
-  getTeamMembers.mockResolvedValue({ members: [] });
+  listUsersLite.mockResolvedValue({ users: ALL_USERS });
+  listHierarchyLevels.mockResolvedValue(LEVELS);
+  getTeamMembers.mockResolvedValue(membersResponse());
   addTeamMember.mockResolvedValue(undefined);
+  removeTeamMember.mockResolvedValue(undefined);
 });
 
-const renderModal = () => render(<TeamMembersModal teamId="t1" teamName="Pod A" onClose={() => {}} />);
-
-describe('TeamMembersModal — add-member picker', () => {
-  it('loads the complete user set, not just the first page', async () => {
-    listAllUsers.mockResolvedValue([user('u1')]);
+describe('Manage Members: role badges', () => {
+  it('shows each person’s role label, in the Users tab color, in both lists', async () => {
+    getTeamMembers.mockResolvedValue(membersResponse(LEE));
     renderModal();
 
-    await screen.findByTestId('member-search-input');
+    await waitFor(() => expect(availableRows()).toHaveLength(4));
+    const leadBadge = within(memberRow('Lee Lead')!).getByTestId('role-badge');
+    expect(leadBadge).toHaveTextContent('Team Lead');
+    expect(leadBadge.className).toContain(getRoleBadgeColor(LEVELS, 'level-4'));
 
-    expect(listAllUsers).toHaveBeenCalledTimes(1);
+    const expected: Record<string, [string, string]> = {
+      'Vera VP': ['VP', 'bg-purple-100 text-purple-700'],
+      'Dan Director': ['Director', 'bg-blue-100 text-blue-700'],
+      'Mia Manager': ['Manager', 'bg-green-100 text-green-700'],
+      'Dev Member': ['Team Member', 'bg-gray-100 text-gray-700'],
+    };
+    for (const [name, [label, classes]] of Object.entries(expected)) {
+      const badge = within(availableRow(name)).getByTestId('role-badge');
+      expect(badge).toHaveTextContent(label);
+      expect(badge.className).toContain(classes);
+    }
   });
 
-  it('finds and adds a user that sits beyond the first 25', async () => {
-    const many = Array.from({ length: 30 }, (_, i) => user(`u${i}`, `Person ${String(i).padStart(2, '0')}`));
-    many.push(user('late', 'Zelda Late'));
-    listAllUsers.mockResolvedValue(many);
-    const u = userEvent.setup();
+  it('shows each person’s email in the picker, from the lightweight listing', async () => {
+    renderModal();
+    await waitFor(() => expect(availableRows()).toHaveLength(5));
+    expect(within(availableRow('Mia Manager')).getByText('mgr1@test.com')).toBeInTheDocument();
+  });
+
+  it('falls back to the raw level id on a gray badge when levels fail to load', async () => {
+    listHierarchyLevels.mockRejectedValue(new Error('boom'));
     renderModal();
 
-    await u.type(await screen.findByTestId('member-search-input'), 'zelda');
-    const rows = await screen.findAllByTestId('available-user-row');
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toHaveTextContent('Zelda Late');
-
-    await u.click(screen.getByTestId('add-member-btn'));
-
-    await waitFor(() => expect(addTeamMember).toHaveBeenCalledWith('t1', 'late'));
-  });
-
-  it('excludes existing members from the picker', async () => {
-    getTeamMembers.mockResolvedValue({ members: [{ userId: 'u1', userName: 'User u1', email: 'u1@x.com' }] });
-    listAllUsers.mockResolvedValue([user('u1'), user('u2')]);
-    renderModal();
-
-    const rows = await screen.findAllByTestId('available-user-row');
-
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toHaveTextContent('User u2');
-  });
-
-  it('shows the empty state when every user is already a member', async () => {
-    // Users exist, and every one of them is already on the team, so the
-    // picker is empty only because members are filtered out.
-    getTeamMembers.mockResolvedValue({
-      members: [
-        { userId: 'u1', userName: 'User u1', email: 'u1@x.com' },
-        { userId: 'u2', userName: 'User u2', email: 'u2@x.com' },
-      ],
-    });
-    listAllUsers.mockResolvedValue([user('u1'), user('u2')]);
-    renderModal();
-
-    expect(await screen.findByText('All users are already members.')).toBeInTheDocument();
-    expect(screen.queryByTestId('available-user-row')).not.toBeInTheDocument();
-    expect(screen.getAllByTestId('member-row')).toHaveLength(2);
-  });
-
-  it('shows the no-match message, not the all-members one, when a search excludes everyone', async () => {
-    listAllUsers.mockResolvedValue([user('u1')]);
-    const u = userEvent.setup();
-    renderModal();
-
-    await u.type(await screen.findByTestId('member-search-input'), 'zzz-no-such-user');
-
-    expect(await screen.findByText('No matching users found.')).toBeInTheDocument();
-    expect(screen.queryByText('All users are already members.')).not.toBeInTheDocument();
-  });
-
-  it('shows an error instead of a partial list when loading users fails', async () => {
-    listAllUsers.mockRejectedValue(new Error('Network error'));
-    renderModal();
-
-    expect(await screen.findByText('Network error')).toBeInTheDocument();
-    expect(screen.queryByTestId('available-user-row')).not.toBeInTheDocument();
-  });
-
-  it('aborts the in-flight load on unmount and ignores its late result', async () => {
-    let signal: AbortSignal | undefined;
-    let resolveUsers: (v: unknown) => void = () => {};
-    listAllUsers.mockImplementation((p: { signal: AbortSignal }) => {
-      signal = p.signal;
-      return new Promise((resolve) => { resolveUsers = resolve; });
-    });
-    const { unmount } = renderModal();
-    await waitFor(() => expect(signal).toBeDefined());
-
-    unmount();
-
-    expect(signal?.aborted).toBe(true);
-    resolveUsers([user('u1')]); // must not throw or set state after unmount
-  });
-
-  it('passes an AbortSignal so a superseded load can be cancelled', async () => {
-    listAllUsers.mockResolvedValue([]);
-    renderModal();
-    await screen.findByTestId('member-search-input');
-
-    expect(listAllUsers.mock.calls[0][0].signal).toBeInstanceOf(AbortSignal);
+    await waitFor(() => expect(availableRows()).toHaveLength(5));
+    const badge = within(availableRow('Vera VP')).getByTestId('role-badge');
+    expect(badge).toHaveTextContent('level-1');
+    expect(badge.className).toContain('bg-gray-100 text-gray-700');
+    expect(screen.queryByText(/boom/)).not.toBeInTheDocument();
   });
 });
 
-describe('TeamMembersModal — membership change notification', () => {
-  it('notifies only after the add has been saved, and not before', async () => {
-    listAllUsers.mockResolvedValue([user('u1')]);
-    let finishSave!: () => void;
-    addTeamMember.mockImplementationOnce(() => new Promise<void>((resolve) => { finishSave = resolve; }));
-    const onMembershipChange = vi.fn();
-    const onClose = vi.fn();
-    const u = userEvent.setup();
-    render(<TeamMembersModal teamId="t1" teamName="Pod A" onClose={onClose} onMembershipChange={onMembershipChange} />);
-
-    await u.click(await screen.findByTestId('add-member-btn'));
-
-    // The save is in flight: it was requested with the right arguments, but
-    // nothing may have been announced yet.
-    await waitFor(() => expect(addTeamMember).toHaveBeenCalledWith('t1', 'u1'));
-    expect(onMembershipChange).not.toHaveBeenCalled();
-
-    finishSave();
-
-    await waitFor(() => expect(onMembershipChange).toHaveBeenCalledTimes(1));
-    expect(onMembershipChange).toHaveBeenCalledWith();
-    expect(onClose).not.toHaveBeenCalled();
+describe('Manage Members: loading', () => {
+  it('loads every user with one lightweight request, not the paginated full listing', async () => {
+    renderModal();
+    await waitFor(() => expect(availableRows()).toHaveLength(5));
+    expect(listUsersLite).toHaveBeenCalledTimes(1);
+    expect(listAllUsers).not.toHaveBeenCalled();
   });
 
-  it('does not notify when the add fails', async () => {
-    listAllUsers.mockResolvedValue([user('u1')]);
-    addTeamMember.mockRejectedValueOnce(new Error('add refused'));
-    const onMembershipChange = vi.fn();
-    const u = userEvent.setup();
-    render(<TeamMembersModal teamId="t1" teamName="Pod A" onClose={() => {}} onMembershipChange={onMembershipChange} />);
+  it('shows Current Members as soon as they load, while the picker is still loading', async () => {
+    const usersLoad = deferred<{ users: typeof ALL_USERS }>();
+    listUsersLite.mockReturnValue(usersLoad.promise);
+    getTeamMembers.mockResolvedValue(membersResponse(LEE));
+    renderModal();
 
-    await u.click(await screen.findByTestId('add-member-btn'));
+    await waitFor(() => expect(memberRow('Lee Lead')).toBeDefined());
+    expect(screen.queryByTestId('members-loading')).not.toBeInTheDocument();
+    expect(screen.getByText('Current Members (1)')).toBeInTheDocument();
+    expect(screen.getByTestId('picker-loading')).toBeInTheDocument();
+    expect(availableRows()).toHaveLength(0);
 
-    expect(await screen.findByText('add refused')).toBeInTheDocument();
-    expect(onMembershipChange).not.toHaveBeenCalled();
+    usersLoad.resolve({ users: ALL_USERS });
+    await waitFor(() => expect(availableRows()).toHaveLength(4));
+    expect(screen.queryByTestId('picker-loading')).not.toBeInTheDocument();
   });
 
-  it('notifies after a saved remove, and not while the remove is pending or if it fails', async () => {
-    getTeamMembers.mockResolvedValue({ members: [{ userId: 'u1', userName: 'User u1', email: 'u1@x.com' }] });
-    listAllUsers.mockResolvedValue([]);
-    let finishRemove!: () => void;
-    removeTeamMember
-      .mockRejectedValueOnce(new Error('nope'))
-      .mockImplementationOnce(() => new Promise<void>((resolve) => { finishRemove = resolve; }));
-    const onMembershipChange = vi.fn();
+  it('keeps the picker waiting for the members, so it never offers someone already on the team', async () => {
+    const membersLoad = deferred<ReturnType<typeof membersResponse>>();
+    getTeamMembers.mockReturnValue(membersLoad.promise);
+    renderModal();
+
+    await waitFor(() => expect(listUsersLite).toHaveBeenCalled());
+    expect(screen.getByTestId('members-loading')).toBeInTheDocument();
+    expect(screen.getByTestId('picker-loading')).toBeInTheDocument();
+    expect(availableRows()).toHaveLength(0);
+
+    membersLoad.resolve(membersResponse(LEE));
+    await waitFor(() => expect(availableRows()).toHaveLength(4));
+    expect(availableRow('Lee Lead')).toBeUndefined();
+  });
+
+  it('shows a picker error with Retry, and keeps Current Members usable', async () => {
+    listUsersLite.mockRejectedValueOnce(new Error('Failed to query users'));
+    getTeamMembers.mockResolvedValue(membersResponse(LEE));
     const u = userEvent.setup();
-    render(<TeamMembersModal teamId="t1" teamName="Pod A" onClose={() => {}} onMembershipChange={onMembershipChange} />);
+    renderModal();
 
-    // First attempt fails: no notification.
-    await u.click(await screen.findByTestId('remove-member-btn'));
-    await screen.findByText('nope');
-    expect(onMembershipChange).not.toHaveBeenCalled();
+    expect(await screen.findByTestId('picker-error')).toHaveTextContent('Failed to query users');
+    expect(memberRow('Lee Lead')).toBeDefined();
 
-    // Second attempt is pending: still no notification.
-    await u.click(screen.getByTestId('remove-member-btn'));
-    await waitFor(() => expect(removeTeamMember).toHaveBeenCalledTimes(2));
-    expect(removeTeamMember).toHaveBeenLastCalledWith('t1', 'u1');
-    expect(onMembershipChange).not.toHaveBeenCalled();
+    await u.click(screen.getByTestId('picker-retry-btn'));
+    await waitFor(() => expect(availableRows()).toHaveLength(4));
+    expect(listUsersLite).toHaveBeenCalledTimes(2);
+  });
+});
 
-    finishRemove();
+describe('Manage Members: adding a person', () => {
+  it.each(CLICK_TARGETS)(
+    'clicking $name outlines only that row while saving, then moves the person to Current Members',
+    async ({ testId }) => {
+      const save = deferred<void>();
+      addTeamMember.mockReturnValue(save.promise);
+      const onMembershipChange = vi.fn();
+      const u = userEvent.setup();
+      renderModal(onMembershipChange);
+      await waitFor(() => expect(availableRows()).toHaveLength(5));
 
-    await waitFor(() => expect(onMembershipChange).toHaveBeenCalledTimes(1));
+      await u.click(within(availableRow('Mia Manager')).getByTestId(testId));
+
+      // While the save is open: only Mia's row is outlined, and nothing has moved yet.
+      const pendingRows = availableRows().filter(isPending);
+      expect(pendingRows).toHaveLength(1);
+      expect(pendingRows[0]).toBe(availableRow('Mia Manager'));
+      expect(pendingRows[0]).toHaveAttribute('aria-busy', 'true');
+      expect(pendingRows[0].className).toContain('ring-1 ring-inset ring-indigo-400');
+      for (const row of availableRows().filter((r) => r !== pendingRows[0])) {
+        expect(row.className).not.toContain('ring-indigo-400');
+      }
+      expect(screen.queryAllByTestId('member-row')).toHaveLength(0);
+      expect(addTeamMember).toHaveBeenCalledTimes(1);
+      expect(addTeamMember).toHaveBeenCalledWith('t1', 'mgr1');
+
+      // The save succeeds: the server now lists Mia as a member.
+      getTeamMembers.mockResolvedValue(membersResponse(MIA));
+      save.resolve();
+
+      await waitFor(() => expect(memberRow('Mia Manager')).toBeDefined());
+      expect(memberRow('Mia Manager')!.className).toContain('bg-gray-50 ring-1 ring-inset ring-indigo-200');
+      expect(availableRow('Mia Manager')).toBeUndefined();
+      expect(availableRows()).toHaveLength(4);
+      expect(availableRows().filter(isPending)).toHaveLength(0);
+      expect(onMembershipChange).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(CLICK_TARGETS)(
+    'a failed add via $name clears the outline, keeps the person in the add list and allows a retry',
+    async ({ testId }) => {
+      const save = deferred<void>();
+      addTeamMember.mockReturnValueOnce(save.promise);
+      const u = userEvent.setup();
+      renderModal();
+      await waitFor(() => expect(availableRows()).toHaveLength(5));
+
+      await u.click(within(availableRow('Mia Manager')).getByTestId(testId));
+      expect(isPending(availableRow('Mia Manager'))).toBe(true);
+
+      save.reject(new Error('Failed to add team member'));
+
+      expect(await screen.findByText('Failed to add team member')).toBeInTheDocument();
+      expect(isPending(availableRow('Mia Manager'))).toBe(false);
+      expect(availableRow('Mia Manager').className).not.toContain('ring-indigo-400');
+      expect(screen.queryAllByTestId('member-row')).toHaveLength(0);
+
+      await u.click(within(availableRow('Mia Manager')).getByTestId(testId));
+      await waitFor(() => expect(addTeamMember).toHaveBeenCalledTimes(2));
+    },
+  );
+
+  it('ignores further clicks, on any row, while an add is saving', async () => {
+    const save = deferred<void>();
+    addTeamMember.mockReturnValue(save.promise);
+    const u = userEvent.setup();
+    renderModal();
+    await waitFor(() => expect(availableRows()).toHaveLength(5));
+
+    await u.click(within(availableRow('Mia Manager')).getByTestId('add-member-name-btn'));
+    await u.click(within(availableRow('Mia Manager')).getByTestId('add-member-btn'));
+    await u.click(within(availableRow('Dan Director')).getByTestId('add-member-btn'));
+
+    expect(addTeamMember).toHaveBeenCalledTimes(1);
+    expect(availableRows().filter(isPending)).toEqual([availableRow('Mia Manager')]);
+    save.resolve();
+    await waitFor(() => expect(availableRows().filter(isPending)).toHaveLength(0));
+  });
+});
+
+describe('Manage Members: refreshing after a change', () => {
+  it('refetches only the team’s members after an add and a remove, never the user list', async () => {
+    const u = userEvent.setup();
+    renderModal();
+    await waitFor(() => expect(availableRows()).toHaveLength(5));
+    expect(getTeamMembers).toHaveBeenCalledTimes(1);
+
+    getTeamMembers.mockResolvedValue(membersResponse(MIA));
+    await u.click(within(availableRow('Mia Manager')).getByTestId('add-member-btn'));
+    await waitFor(() => expect(memberRow('Mia Manager')).toBeDefined());
+
+    getTeamMembers.mockResolvedValue(membersResponse());
+    await u.click(within(memberRow('Mia Manager')!).getByTestId('remove-member-btn'));
+    await waitFor(() => expect(memberRow('Mia Manager')).toBeUndefined());
+
+    expect(getTeamMembers).toHaveBeenCalledTimes(3); // open, after add, after remove
+    expect(listUsersLite).toHaveBeenCalledTimes(1);
+    expect(listHierarchyLevels).toHaveBeenCalledTimes(1);
+    expect(listAllUsers).not.toHaveBeenCalled();
+    // The picker updated from the list it already had: Mia is offered again.
+    expect(availableRow('Mia Manager')).toBeDefined();
+  });
+});
+
+describe('Manage Members: row styling', () => {
+  it('keeps hover (no ring), the saving outline and keyboard focus (a stronger ring) distinct', async () => {
+    getTeamMembers.mockResolvedValue(membersResponse(LEE));
+    renderModal();
+    await waitFor(() => expect(availableRows()).toHaveLength(4));
+
+    const current = memberRow('Lee Lead')!;
+    const available = availableRow('Mia Manager');
+    expect(available.className).toContain('hover:bg-gray-50');
+    expect(available.className).not.toMatch(/ring-indigo-(200|400)/);
+    expect(current.className).not.toContain('hover:');
+    // Inset rings only: no border that would change the row's size.
+    expect(current.className).not.toMatch(/\bborder\b/);
+
+    for (const control of [
+      within(available).getByTestId('add-member-name-btn'),
+      within(available).getByTestId('add-member-btn'),
+      within(current).getByTestId('remove-member-btn'),
+    ]) {
+      expect(control.className).toContain('focus-visible:ring-2');
+      expect(control.className).toContain('focus-visible:ring-indigo-500');
+    }
+  });
+
+  it('clears the member outline when the person is removed', async () => {
+    getTeamMembers.mockResolvedValueOnce(membersResponse(LEE));
+    const u = userEvent.setup();
+    renderModal();
+    await waitFor(() => expect(availableRows()).toHaveLength(4));
+    expect(memberRow('Lee Lead')!.className).toContain('ring-indigo-200');
+
+    getTeamMembers.mockResolvedValue(membersResponse());
+    await u.click(within(memberRow('Lee Lead')!).getByTestId('remove-member-btn'));
+
+    await waitFor(() => expect(screen.queryAllByTestId('member-row')).toHaveLength(0));
+    expect(removeTeamMember).toHaveBeenCalledWith('t1', 'lead1');
+    expect(screen.getByTestId('no-members-msg')).toBeInTheDocument();
+    expect(availableRow('Lee Lead').className).not.toMatch(/ring-indigo-(200|400)/);
   });
 });

@@ -347,9 +347,10 @@ var _ = Describe("Admin API", func() {
 				for k := range u {
 					keys = append(keys, k)
 				}
-				// Exactly these four; email, teamIds, reportsTo, authType, timestamps,
-				// or anything else added later would fail here.
-				Expect(keys).To(ConsistOf("id", "username", "fullName", "hierarchyLevel"))
+				// Exactly these five (email is shown in the Manage Members picker);
+				// teamIds, reportsTo, authType, timestamps, or anything else added
+				// later would fail here.
+				Expect(keys).To(ConsistOf("id", "username", "fullName", "email", "hierarchyLevel"))
 			}
 
 			var response dto.UsersLiteResponse
@@ -361,6 +362,7 @@ var _ = Describe("Admin API", func() {
 				if u.Username == "liteuser1" {
 					found = true
 					Expect(u.FullName).To(Equal("Lite User"))
+					Expect(u.Email).To(Equal("liteuser1@test.com"))
 					Expect(u.HierarchyLevel).To(Equal("level-5"))
 				}
 			}

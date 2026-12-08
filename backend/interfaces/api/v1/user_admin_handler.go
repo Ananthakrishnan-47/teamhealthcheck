@@ -141,6 +141,7 @@ func (h *UserAdminHandler) ListUsersLite(c *gin.Context) {
 			ID:             usr.ID,
 			Username:       usr.Username,
 			FullName:       usr.Name,
+			Email:          usr.Email,
 			HierarchyLevel: usr.HierarchyLevelID,
 		}
 	}

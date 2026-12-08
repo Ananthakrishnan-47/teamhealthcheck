@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/agopalakrishnan/teams360/backend/application/services"
+	"github.com/agopalakrishnan/teams360/backend/infrastructure/persistence/postgres"
 	"github.com/agopalakrishnan/teams360/backend/interfaces/api/v1"
 	"github.com/agopalakrishnan/teams360/backend/interfaces/dto"
 	"github.com/agopalakrishnan/teams360/backend/tests/testhelpers"
@@ -39,7 +40,7 @@ var _ = Describe("Integration: Action Items API", func() {
 		jwtService = services.NewJWTService()
 
 		router = gin.New()
-		v1.SetupActionItemRoutes(router, db, jwtService)
+		v1.SetupActionItemRoutes(router, db, postgres.NewTeamRepository(db), jwtService)
 
 		// Hierarchy: int_ai_vp -> int_ai_mgr -> int_ai_lead -> int_ai_member
 		_, err := db.Exec(`

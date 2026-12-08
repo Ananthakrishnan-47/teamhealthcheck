@@ -85,59 +85,62 @@ func (n *NotificationService) SendIndividualSurveyEmail(ctx context.Context, ses
 	}
 }
 
-// SendPostWorkshopEmails handles email routing for post-workshop surveys.
-// If the team has a distribution list configured, the summary goes to the DL only.
-// Otherwise, falls back to sending an individual copy to the submitter's email.
+// SendPostWorkshopEmails sends the submitter an individual copy of their
+// post-workshop survey. No summary is sent to the team's distribution list.
 func (n *NotificationService) SendPostWorkshopEmails(ctx context.Context, session *healthcheck.HealthCheckSession) {
+	n.SendIndividualSurveyEmail(ctx, session)
+}
+
+// SendPostWorkshopCompletedToSupervisor tells the person the submitter (the team
+// lead) reports to that the pod's post-workshop survey is completed, with a link
+// to log in. It sends nothing when the submitter reports to nobody or the
+// supervisor has no email. Errors are logged but never returned (fire-and-forget).
+func (n *NotificationService) SendPostWorkshopCompletedToSupervisor(ctx context.Context, session *healthcheck.HealthCheckSession) {
 	log := logger.Get()
 
 	if n.sender == nil {
-		log.Debug("email not configured, skipping post-workshop emails")
+		log.Debug("email not configured, skipping post-workshop supervisor email")
 		return
 	}
 
-	// Check if team has a DL configured
+	submitter, err := n.userRepo.FindByID(ctx, session.UserID)
+	if err != nil || submitter == nil {
+		log.WithField("user_id", session.UserID).Warn("notification: failed to find submitter for supervisor email")
+		return
+	}
+	if submitter.ReportsTo == nil || *submitter.ReportsTo == "" || *submitter.ReportsTo == submitter.ID {
+		log.WithField("user_id", submitter.ID).Debug("notification: submitter reports to no one, skipping supervisor email")
+		return
+	}
+
+	supervisor, err := n.userRepo.FindByID(ctx, *submitter.ReportsTo)
+	if err != nil || supervisor == nil {
+		log.WithField("supervisor_id", *submitter.ReportsTo).Warn("notification: failed to find supervisor for post-workshop email")
+		return
+	}
+	if supervisor.Email == "" {
+		log.WithField("supervisor_id", supervisor.ID).Debug("notification: supervisor has no email, skipping")
+		return
+	}
+
 	tm, err := n.teamRepo.FindByID(ctx, session.TeamID)
-	if err != nil {
-		log.WithField("team_id", session.TeamID).Warn("notification: failed to find team for post-workshop emails")
+	if err != nil || tm == nil {
+		log.WithField("team_id", session.TeamID).Warn("notification: failed to find team for supervisor email")
 		return
 	}
 
-	if tm.DistributionListEmail != nil && *tm.DistributionListEmail != "" {
-		n.sendTeamSummaryEmail(ctx, session, tm)
-	} else {
-		n.SendIndividualSurveyEmail(ctx, session)
-	}
-}
-
-// sendTeamSummaryEmail sends a post-workshop summary to the team's distribution list.
-// Errors are logged but never returned (fire-and-forget).
-func (n *NotificationService) sendTeamSummaryEmail(ctx context.Context, session *healthcheck.HealthCheckSession, tm *team.Team) {
-	log := logger.Get()
-
-	// Look up submitter name
-	submittedBy := session.UserID
-	if usr, err := n.userRepo.FindByID(ctx, session.UserID); err == nil {
-		submittedBy = usr.Name
-	}
-
-	// Build dimension results with names
-	dimensions := n.buildDimensionResults(ctx, session.Responses)
-
-	data := email.TeamSummaryEmailData{
+	htmlBody := email.RenderPostWorkshopCompletedEmail(email.PostWorkshopCompletedEmailData{
+		RecipientName:    supervisor.Name,
 		TeamName:         tm.Name,
 		AssessmentPeriod: session.AssessmentPeriod,
-		SubmittedBy:      submittedBy,
-		Dimensions:       dimensions,
-	}
+		SubmittedBy:      submitter.Name,
+		LoginURL:         email.AppLoginURL(),
+	})
 
-	htmlBody := email.RenderTeamSummaryEmail(data)
-	subject := "Teams360 — Post-Workshop Summary (" + tm.Name + ", " + session.AssessmentPeriod + ")"
-
-	if err := n.sender.SendHTML(ctx, *tm.DistributionListEmail, subject, htmlBody); err != nil {
-		log.WithError(err).WithField("to", *tm.DistributionListEmail).Warn("notification: failed to send team summary email")
+	if err := n.sender.SendHTML(ctx, supervisor.Email, email.PostWorkshopCompletedSubject(tm.Name), htmlBody); err != nil {
+		log.WithError(err).WithField("to", supervisor.Email).Warn("notification: failed to send post-workshop supervisor email")
 	} else {
-		log.WithField("to", *tm.DistributionListEmail).Info("notification: team summary email sent")
+		log.WithField("to", supervisor.Email).Info("notification: post-workshop supervisor email sent")
 	}
 }
 

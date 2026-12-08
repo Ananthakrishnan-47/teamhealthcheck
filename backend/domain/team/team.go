@@ -120,6 +120,17 @@ type Repository interface {
 	FindTeamMembers(ctx context.Context, teamID string) ([]TeamMember, error)
 	CountTeamMembers(ctx context.Context, teamID string) (int, error)
 	FindAllWithDetails(ctx context.Context) ([]Team, error)
+	// FindLedTeams returns the teams the user is the assigned lead of, active
+	// and inactive, active ones first.
+	FindLedTeams(ctx context.Context, userID string) ([]*Team, error)
+	// CanReadMemberData: active member, assigned lead, or supervisor chain.
+	CanReadMemberData(ctx context.Context, teamID, userID string) (bool, error)
+	// CanReadLeadData: assigned lead or supervisor chain; membership alone is
+	// not enough.
+	CanReadLeadData(ctx context.Context, teamID, userID string) (bool, error)
+	// FindAccessibleTeamIDs returns the ids of teams the user is an active
+	// member of, the assigned lead of, or sits in the supervisor chain of.
+	FindAccessibleTeamIDs(ctx context.Context, userID string) ([]string, error)
 	// FindWithDetailsByStatus is FindAllWithDetails limited in the query itself
 	// to active or inactive teams, so a filtered list never loads the rest.
 	// status is StatusActive, StatusInactive or StatusAll.

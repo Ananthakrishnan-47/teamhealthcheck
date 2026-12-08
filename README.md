@@ -47,7 +47,7 @@ Monitor your team's health with detailed breakdowns and individual response trac
 ### Prerequisites
 
 - **Node.js 22+** (for frontend)
-- **Go 1.25+** (for backend)
+- **Go 1.27.4** (for backend)
 - **PostgreSQL 17+** (for database)
 - **Docker** (recommended, for running PostgreSQL)
 
@@ -333,7 +333,7 @@ See the [Organization Snapshot Contract](docs/organization-snapshot-contract.md)
 - Lucide React (icons)
 
 **Backend:**
-- Go 1.25+
+- Go 1.27.4
 - Gin web framework
 - PostgreSQL
 - Domain-Driven Design (DDD)

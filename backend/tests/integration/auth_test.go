@@ -420,6 +420,15 @@ var _ = Describe("Authentication API Integration Tests", func() {
 				`)
 				Expect(err).NotTo(HaveOccurred())
 
+				// A real lead is also the first link of the team's supervisor
+				// chain (sync and the admin handler both create it). A lead
+				// pointer without that row is stale and is covered below.
+				_, err = db.Exec(`
+					INSERT INTO team_supervisors (team_id, user_id, hierarchy_level_id, position)
+					VALUES ('team-alpha', 'teamtest1', 'level-5', 1)
+				`)
+				Expect(err).NotTo(HaveOccurred())
+
 				// When: User logs in
 				loginData := map[string]string{
 					"username": "teamuser",
@@ -452,6 +461,50 @@ var _ = Describe("Authentication API Integration Tests", func() {
 				Expect(err).NotTo(HaveOccurred())
 				Expect(claims.TeamIDs).To(ContainElement("team-alpha"))
 				Expect(claims.TeamIDs).To(ContainElement("team-beta"))
+			})
+		})
+
+		Context("when a sync moved the lead off a team but teams.team_lead_id still points at them", func() {
+			It("should not include the old team in the JWT or the login response", func() {
+				hashedPassword, err := bcrypt.GenerateFromPassword([]byte("testpass"), bcrypt.DefaultCost)
+				Expect(err).NotTo(HaveOccurred())
+
+				_, err = db.Exec(`
+					INSERT INTO users (id, username, email, full_name, hierarchy_level_id, password_hash)
+					VALUES ('movedlead1', 'movedlead', 'movedlead@test.com', 'Moved Lead', 'level-4', $1)
+				`, string(hashedPassword))
+				Expect(err).NotTo(HaveOccurred())
+
+				// Old pod keeps the stale lead pointer; the new pod is where they really are.
+				_, err = db.Exec(`
+					INSERT INTO teams (id, name, team_lead_id) VALUES
+					('moved-old', 'Old Pod', 'movedlead1'),
+					('moved-new', 'New Pod', NULL)
+				`)
+				Expect(err).NotTo(HaveOccurred())
+				_, err = db.Exec(`
+					INSERT INTO team_members (team_id, user_id, is_active) VALUES
+					('moved-old', 'movedlead1', false),
+					('moved-new', 'movedlead1', true)
+				`)
+				Expect(err).NotTo(HaveOccurred())
+
+				jsonData, _ := json.Marshal(map[string]string{"username": "movedlead", "password": "testpass"})
+				req, _ := http.NewRequest("POST", "/api/v1/auth/login", bytes.NewBuffer(jsonData))
+				req.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, req)
+				Expect(w.Code).To(Equal(http.StatusOK))
+
+				var response map[string]interface{}
+				Expect(json.Unmarshal(w.Body.Bytes(), &response)).To(Succeed())
+				teamIds := response["user"].(map[string]interface{})["teamIds"].([]interface{})
+				Expect(teamIds).To(ContainElement("moved-new"))
+				Expect(teamIds).NotTo(ContainElement("moved-old"))
+
+				claims, err := jwtService.ValidateAccessToken(response["accessToken"].(string))
+				Expect(err).NotTo(HaveOccurred())
+				Expect(claims.TeamIDs).NotTo(ContainElement("moved-old"))
 			})
 		})
 	})

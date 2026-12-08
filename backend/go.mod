@@ -1,6 +1,6 @@
 module github.com/agopalakrishnan/teams360/backend
 
-go 1.25
+go 1.27.4
 
 require (
 	github.com/XSAM/otelsql v0.40.0

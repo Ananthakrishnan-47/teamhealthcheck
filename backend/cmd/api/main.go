@@ -292,15 +292,15 @@ func main() {
 	router.GET("/health", healthLivenessHandler)
 
 	// Setup API routes with repository injection
-	v1.SetupHealthCheckRoutes(router, healthCheckRepo, orgRepo, jwtService, notificationService)
+	v1.SetupHealthCheckRoutes(router, healthCheckRepo, orgRepo, jwtService, notificationService, teamRepo)
 	v1.SetupAuthRoutes(router, userRepo, orgRepo, jwtService)
 	v1.SetupSSORoutes(router, userRepo, jwtService, orgRepo)
-	v1.SetupManagerRoutes(router, healthCheckRepo, trendsService, jwtService, userRepo)
+	v1.SetupManagerRoutes(router, db, healthCheckRepo, trendsService, jwtService, userRepo)
 	v1.SetupTeamRoutes(router, healthCheckRepo, teamRepo, jwtService)
-	v1.SetupTeamDashboardRoutes(router, db, jwtService) // Dashboard routes with JWT + team membership
-	v1.SetupActionItemRoutes(router, db, jwtService)    // Action item CRUD routes
-	v1.SetupUserRoutes(router, db, jwtService)          // User routes with JWT + same-user-or-manager
-	v1.SetupProtectedUserRoutes(router, db, jwtService) // Protected routes requiring JWT
+	v1.SetupTeamDashboardRoutes(router, db, teamRepo, jwtService) // Dashboard routes with JWT + lead access
+	v1.SetupActionItemRoutes(router, db, teamRepo, jwtService)    // Action item CRUD routes
+	v1.SetupUserRoutes(router, db, jwtService)                    // User routes with JWT + same-user-or-manager
+	v1.SetupProtectedUserRoutes(router, db, jwtService)           // Protected routes requiring JWT
 	v1.SetupAdminRoutes(router, orgRepo, userRepo, teamRepo, healthCheckRepo, jwtService, v1.WithReminderSender(reminderSender), v1.WithReminderTestPod(email.TestPod()))
 	v1.SetupOrganizationProviderRoutes(router, orgSyncService, orgRepo, jwtService, v1.WithAutoSyncScheduler(orgSyncScheduler))
 	v1.SetupPasswordResetRoutes(router, passwordResetService, userRepo)

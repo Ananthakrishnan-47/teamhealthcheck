@@ -1,5 +1,7 @@
 package dto
 
+import "time"
+
 // TeamDashboardHealthSummary represents radar chart data (avg score per dimension)
 type TeamDashboardHealthSummary struct {
 	TeamID           string             `json:"teamId"`
@@ -93,3 +95,16 @@ type TeamSummary struct {
 	TeamLeadID   string `json:"teamLeadId,omitempty"`
 	TeamLeadName string `json:"teamLeadName,omitempty"`
 } //@name TeamSummary
+
+// LedTeam is a pod the caller is the assigned lead of.
+type LedTeam struct {
+	ID            string     `json:"id"`
+	Name          string     `json:"name"`
+	IsActive      bool       `json:"isActive"`
+	DeactivatedAt *time.Time `json:"deactivatedAt,omitempty"`
+} //@name LedTeam
+
+// LedTeamsResponse lists the caller's led pods, active ones first.
+type LedTeamsResponse struct {
+	Teams []LedTeam `json:"teams"`
+} //@name LedTeamsResponse

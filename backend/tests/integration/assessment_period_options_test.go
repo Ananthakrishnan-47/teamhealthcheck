@@ -53,7 +53,7 @@ var _ = Describe("Integration: assessment period options", func() {
 		teamRepo := postgres.NewTeamRepository(db)
 		hcRepo := postgres.NewHealthCheckRepository(db)
 		router = gin.New()
-		v1.SetupHealthCheckRoutes(router, hcRepo, orgRepo, jwtService, nil)
+		v1.SetupHealthCheckRoutes(router, hcRepo, orgRepo, jwtService, nil, postgres.NewTeamRepository(db))
 		v1.SetupAdminRoutes(router, orgRepo, userRepo, teamRepo, hcRepo, jwtService)
 
 		_, err = db.Exec(`INSERT INTO users (id, username, email, full_name, hierarchy_level_id, password_hash)

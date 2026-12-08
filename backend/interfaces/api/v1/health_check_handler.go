@@ -44,6 +44,9 @@ type HealthCheckHandler struct {
 	teamSessionsHandler *queries.GetTeamSessionsHandler
 	repository          healthcheck.Repository
 	notificationService *services.NotificationService
+	// teamAccess gates reading one session by ID. Set by SetupHealthCheckRoutes; when nil,
+	// only the session's own author and system admins can read it.
+	teamAccess middleware.TeamAccessChecker
 }
 
 // NewHealthCheckHandler creates a new handler
@@ -173,6 +176,17 @@ func (h *HealthCheckHandler) SubmitHealthCheck(c *gin.Context) {
 			return
 		}
 
+		var inactiveErr *healthcheck.TeamInactiveError
+		if errors.As(err, &inactiveErr) {
+			log.WithField("team_id", req.TeamID).Warn("rejected health check submission for an inactive team")
+			c.JSON(http.StatusConflict, dto.ErrorResponse{
+				Error:   "Team is inactive",
+				Message: inactiveErr.Error(),
+				Code:    healthcheck.CodeTeamInactive,
+			})
+			return
+		}
+
 		var disabledErr *healthcheck.ParticipationDisabledError
 		if errors.As(err, &disabledErr) {
 			log.WithField("team_id", req.TeamID).Warn("rejected health check submission for a team that is not enrolled")
@@ -254,6 +268,7 @@ func (h *HealthCheckHandler) SubmitHealthCheck(c *gin.Context) {
 			}
 			if session.SurveyType == "post_workshop" {
 				h.notificationService.SendPostWorkshopEmails(bgCtx, session)
+				h.notificationService.SendPostWorkshopCompletedToSupervisor(bgCtx, session)
 			}
 		}()
 	}
@@ -329,6 +344,7 @@ func (h *HealthCheckHandler) GetHealthDimensions(c *gin.Context) {
 // @Produce json
 // @Param id path string true "Health check session ID"
 // @Success 200 {object} dto.HealthCheckSessionResponse
+// @Failure 403 {object} dto.ErrorResponse "Caller is not the session's author, the team's lead, or in its supervisor chain"
 // @Failure 404 {object} dto.ErrorResponse "Session not found"
 // @Security BearerAuth
 // @Router /health-checks/{id} [get]
@@ -355,9 +371,44 @@ func (h *HealthCheckHandler) GetHealthCheckByID(c *gin.Context) {
 		return
 	}
 
+	allowed, err := h.canReadSession(c, session)
+	if err != nil {
+		telemetry.SetSpanError(span, err)
+		log.WithError(err).WithField("session_id", id).Error("failed to verify access to health check session")
+		c.JSON(http.StatusInternalServerError, dto.ErrorResponse{Error: "Failed to verify access"})
+		return
+	}
+	if !allowed {
+		log.WithField("session_id", id).Warn("denied read of a health check session outside the caller's teams")
+		c.JSON(http.StatusForbidden, dto.ErrorResponse{
+			Error:   "Access denied",
+			Message: "Only the person who submitted this survey, the team's lead and their reporting chain can view it",
+		})
+		return
+	}
+
 	telemetry.SetSpanOK(span)
 	response := convertSessionToDTO(session)
 	c.JSON(http.StatusOK, response)
+}
+
+// canReadSession reports whether the caller may read one session: its author, a system
+// admin, or anyone with lead access to its team (the same rule as the team's sessions list).
+func (h *HealthCheckHandler) canReadSession(c *gin.Context, session *healthcheck.HealthCheckSession) (bool, error) {
+	if level, _ := c.Get("hierarchyLevel"); level == "level-admin" {
+		return true, nil
+	}
+	callerID, ok := middleware.GetUserIDFromContext(c)
+	if !ok || callerID == "" {
+		return false, nil
+	}
+	if callerID == session.UserID {
+		return true, nil
+	}
+	if h.teamAccess == nil {
+		return false, nil
+	}
+	return h.teamAccess.CanReadLeadData(c.Request.Context(), session.TeamID, callerID)
 }
 
 // GetTeamHealthChecks handles GET /api/v1/health-checks/team/:id
@@ -369,6 +420,7 @@ func (h *HealthCheckHandler) GetHealthCheckByID(c *gin.Context) {
 // @Param id path string true "Team ID"
 // @Param assessmentPeriod query string false "Filter by assessment period (e.g. '2024 - 1st Half')"
 // @Success 200 {object} dto.HealthCheckSessionsResponse
+// @Failure 403 {object} dto.ErrorResponse "Caller is neither the team's lead nor in its supervisor chain"
 // @Failure 500 {object} dto.ErrorResponse "Failed to fetch sessions"
 // @Security BearerAuth
 // @Router /health-checks/team/{id} [get]

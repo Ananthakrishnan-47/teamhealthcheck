@@ -121,6 +121,8 @@ export interface UserLite {
   id: string;
   username: string;
   fullName: string;
+  /** Shown under each name in the Manage Members add-member picker. */
+  email: string;
   hierarchyLevel: string;
 }
 

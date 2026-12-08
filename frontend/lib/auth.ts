@@ -62,11 +62,40 @@ export const setAuthData = (loginResponse: LoginResponse) => {
   // Store tokens in localStorage (more secure than cookies for JWT)
   localStorage.setItem(ACCESS_TOKEN_KEY, loginResponse.accessToken);
   localStorage.setItem(REFRESH_TOKEN_KEY, loginResponse.refreshToken);
+  writeUserCookie(loginResponse.user);
+};
 
-  // Also store user in cookie for middleware access (URL encoded)
-  const userJson = JSON.stringify(loginResponse.user);
-  // Cookie must outlive the refresh token (7 days = 604800s)
-  document.cookie = `${USER_KEY}=${encodeURIComponent(userJson)}; path=/; max-age=604800`;
+// Stores the user in a cookie for middleware access (URL encoded).
+// The cookie must outlive the refresh token (7 days = 604800s).
+const writeUserCookie = (user: APIUser) => {
+  document.cookie = `${USER_KEY}=${encodeURIComponent(JSON.stringify(user))}; path=/; max-age=604800`;
+};
+
+/**
+ * Re-reads the signed-in user (role, teamIds, survey permission) from the
+ * backend and rewrites the `user` cookie. Without this the cookie keeps
+ * whatever login returned for up to 7 days, so an org sync that moves someone
+ * between pods or changes their role only shows up after they log out and in.
+ *
+ * Returns the fresh user, or null if the request failed (the existing cookie
+ * is then left as is).
+ */
+export const refreshCurrentUser = async (): Promise<AuthUser | null> => {
+  if (typeof window === 'undefined' || !getAccessToken()) return null;
+  // The backend authorizes from the access token's role and pods, which are
+  // fixed when the token is issued. Renew the token first so the token and the
+  // cookie come from the same database read. If renewal fails, leave the cookie
+  // as it is: routing by a role the backend does not yet see sends the user to
+  // a page whose every request is refused.
+  if (!(await requestNewAccessToken())) return null;
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/api/v1/auth/me`);
+    if (!res.ok) return null;
+    writeUserCookie((await res.json()) as APIUser);
+    return getCurrentUser();
+  } catch {
+    return null;
+  }
 };
 
 /**
@@ -86,9 +115,12 @@ export const getRefreshToken = (): string | null => {
 };
 
 /**
- * Refreshes the access token using the refresh token
+ * Asks the backend for a new access token. The backend builds it from the
+ * user's current database record, so it carries their current role and pods.
+ * Stores and returns the token, or returns null on any failure without
+ * touching the session: the caller decides whether a failure ends it.
  */
-export const refreshAccessToken = async (): Promise<string | null> => {
+const requestNewAccessToken = async (): Promise<string | null> => {
   const refreshToken = getRefreshToken();
   if (!refreshToken) return null;
 
@@ -100,20 +132,25 @@ export const refreshAccessToken = async (): Promise<string | null> => {
       },
       body: JSON.stringify({ refreshToken }),
     });
-
-    if (!response.ok) {
-      // Refresh failed - clear auth data
-      clearAuthData();
-      return null;
-    }
+    if (!response.ok) return null;
 
     const data = await response.json();
+    if (!data.accessToken) return null;
     localStorage.setItem(ACCESS_TOKEN_KEY, data.accessToken);
     return data.accessToken;
   } catch {
-    clearAuthData();
     return null;
   }
+};
+
+/**
+ * Refreshes the access token using the refresh token. A failure means the
+ * session is over, so the stored auth data is cleared.
+ */
+export const refreshAccessToken = async (): Promise<string | null> => {
+  const token = await requestNewAccessToken();
+  if (!token) clearAuthData();
+  return token;
 };
 
 /**

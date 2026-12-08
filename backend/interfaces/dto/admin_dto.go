@@ -112,11 +112,13 @@ type UsersResponse struct {
 } //@name UsersResponse
 
 // UserLiteDTO represents minimal user data for dropdowns/pickers that need
-// the full user set without the cost of the full paginated listing.
+// the full user set without the cost of the full paginated listing. Email is
+// included because the Manage Members add-member picker shows it under each name.
 type UserLiteDTO struct {
 	ID             string `json:"id"`
 	Username       string `json:"username"`
 	FullName       string `json:"fullName"`
+	Email          string `json:"email"`
 	HierarchyLevel string `json:"hierarchyLevel"`
 }
 

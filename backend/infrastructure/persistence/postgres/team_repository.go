@@ -869,3 +869,102 @@ func (r *TeamRepository) updateSupervisorChainTx(ctx context.Context, tx *sql.Tx
 
 	return nil
 }
+
+// assignedLeadSQL is a condition on a `teams t` row that is true when the user
+// bound to userParam (e.g. "$1") is that team's assigned lead.
+//
+// The org provider sends one lead per pod (teams[].teamLeadId) and no per-pod
+// role; a person's podiqRole is global. teams.team_lead_id is therefore the
+// only source of "who leads this pod", and every other member is an ordinary
+// member whatever their global role.
+//
+// The pointer is ignored on an active team when the lead's membership row
+// there has been ended: a sync whose provider omitted teamLeadId keeps the old
+// pointer (COALESCE in upsertSnapshotTeams) while ending the membership, and a
+// person who has left the pod must not keep leading it. A lead with no
+// membership row at all still counts, because the admin team screens assign a
+// lead without adding them as a member. On an inactive team every membership
+// was ended at deactivation, so the pointer alone decides; that keeps the
+// pod's history readable by the lead it belonged to.
+func assignedLeadSQL(userParam string) string {
+	return `t.team_lead_id = ` + userParam + `
+		AND (NOT t.is_active OR NOT EXISTS (
+			SELECT 1 FROM team_members ended
+			WHERE ended.team_id = t.id AND ended.user_id = ` + userParam + ` AND NOT ended.is_active))`
+}
+
+// FindAccessibleTeamIDs returns the teams a user may see: active memberships,
+// teams they are the assigned lead of, and every team whose supervisor chain
+// includes them.
+func (r *TeamRepository) FindAccessibleTeamIDs(ctx context.Context, userID string) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT team_id FROM team_members WHERE user_id = $1 AND is_active
+		UNION
+		SELECT team_id FROM team_supervisors WHERE user_id = $1
+		UNION
+		SELECT t.id FROM teams t WHERE `+assignedLeadSQL("$1"), userID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query accessible teams: %w", err)
+	}
+	defer rows.Close()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("failed to scan team id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// FindLedTeams returns the teams userID is the assigned lead of, active ones
+// first, then by name and id.
+func (r *TeamRepository) FindLedTeams(ctx context.Context, userID string) ([]*team.Team, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT t.id, t.name, t.team_lead_id, t.cadence, t.created_at, t.updated_at, t.distribution_list_email, t.health_check_enabled, u.full_name, t.is_active, t.deactivated_at
+		FROM teams t
+		LEFT JOIN users u ON t.team_lead_id = u.id
+		WHERE `+assignedLeadSQL("$1")+`
+		ORDER BY t.is_active DESC, t.name, t.id
+	`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query led teams: %w", err)
+	}
+	defer rows.Close()
+
+	return r.scanTeams(ctx, rows)
+}
+
+// CanReadMemberData reports whether userID may read a team's member-level
+// data (team info, action items): an active member, the assigned lead, or
+// anyone in the team's supervisor chain.
+func (r *TeamRepository) CanReadMemberData(ctx context.Context, teamID, userID string) (bool, error) {
+	var ok bool
+	err := r.db.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM team_members WHERE team_id = $1 AND user_id = $2 AND is_active)
+		    OR EXISTS (SELECT 1 FROM team_supervisors WHERE team_id = $1 AND user_id = $2)
+		    OR EXISTS (SELECT 1 FROM teams t WHERE t.id = $1 AND `+assignedLeadSQL("$2")+`)
+	`, teamID, userID).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("failed to check team access: %w", err)
+	}
+	return ok, nil
+}
+
+// CanReadLeadData reports whether userID may read a team's lead-only data
+// (team dashboard, every member's sessions): the assigned lead, or anyone in
+// the team's supervisor chain (team_supervisors, the same source the manager
+// dashboards use). Membership alone is not enough.
+func (r *TeamRepository) CanReadLeadData(ctx context.Context, teamID, userID string) (bool, error) {
+	var ok bool
+	err := r.db.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM team_supervisors WHERE team_id = $1 AND user_id = $2)
+		    OR EXISTS (SELECT 1 FROM teams t WHERE t.id = $1 AND `+assignedLeadSQL("$2")+`)
+	`, teamID, userID).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("failed to check lead access: %w", err)
+	}
+	return ok, nil
+}

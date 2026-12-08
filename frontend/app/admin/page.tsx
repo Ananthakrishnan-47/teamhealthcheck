@@ -54,6 +54,7 @@ import AutoSyncSettings from "@/components/AutoSyncSettings";
 import SyncHistory from "@/components/SyncHistory";
 import SupervisorChainModal from "@/components/SupervisorChainModal";
 import TeamMembersModal from "@/components/TeamMembersModal";
+import { getRoleBadgeColor as roleBadgeColor } from "@/lib/role-badge";
 import SurveyCompletionDashboard from "@/components/SurveyCompletionDashboard";
 import DocsLink from "@/components/DocsLink";
 import BrandMark from "@/components/BrandMark";
@@ -572,17 +573,8 @@ export default function AdminPage() {
   };
 
   // Helper function to get role badge color
-  const getRoleBadgeColor = (hierarchyLevel: string): string => {
-    const level = hierarchyLevels.find((l) => l.id === hierarchyLevel);
-    if (!level) return "bg-gray-100 text-gray-700";
-
-    const name = level.name.toLowerCase();
-    if (name.includes("vp")) return "bg-purple-100 text-purple-700";
-    if (name.includes("director")) return "bg-blue-100 text-blue-700";
-    if (name.includes("manager")) return "bg-green-100 text-green-700";
-    if (name.includes("lead")) return "bg-yellow-100 text-yellow-700";
-    return "bg-gray-100 text-gray-700";
-  };
+  const getRoleBadgeColor = (hierarchyLevel: string): string =>
+    roleBadgeColor(hierarchyLevels, hierarchyLevel);
 
   // Get user's teams
   const getUserTeams = (teamIds: string[]): string => {

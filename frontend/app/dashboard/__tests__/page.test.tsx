@@ -41,8 +41,10 @@ vi.mock('@/lib/org-config', () => ({
 }));
 
 const getTeamInfoCached = vi.fn();
+const getLedTeams = vi.fn();
 vi.mock('@/lib/api/teams', () => ({
   getTeamInfoCached: (...args: unknown[]) => getTeamInfoCached(...args),
+  getLedTeams: (...args: unknown[]) => getLedTeams(...args),
 }));
 
 const checkSurveyEligibility = vi.fn();
@@ -74,6 +76,7 @@ describe('Team Lead dashboard: assessment period selection modal', () => {
     vi.clearAllMocks();
     vi.setSystemTime(new Date(2026, 8, 22)); // Sep 22, 2026 -> auto period "2026 H2"
     getTeamInfoCached.mockResolvedValue(TEAM_INFO);
+    getLedTeams.mockResolvedValue([{ id: 'team-1', name: 'Falcons', isActive: true }]);
     checkSurveyEligibility.mockResolvedValue({ eligible: true });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
   });

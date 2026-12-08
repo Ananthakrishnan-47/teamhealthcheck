@@ -36,9 +36,9 @@ var _ = Describe("Integration: Team Results API", func() {
 		db, cleanup = testhelpers.SetupTestDatabase()
 
 		// Initialize JWT service and generate a manager-level token for tests
-		// Manager (level-3) can access any team's data via TeamMembershipMiddleware
+		// Admin (level-admin) can access any team; access scoping is covered in team_access_test.go
 		jwtService = services.NewJWTService()
-		tokenPair, tokenErr := jwtService.GenerateTokenPair(context.Background(), "test_manager", "test_manager", "manager@test.com", "level-3", nil)
+		tokenPair, tokenErr := jwtService.GenerateTokenPair(context.Background(), "test_manager", "test_manager", "manager@test.com", "level-admin", nil)
 		Expect(tokenErr).NotTo(HaveOccurred())
 		userToken = tokenPair.AccessToken
 
@@ -48,7 +48,7 @@ var _ = Describe("Integration: Team Results API", func() {
 		teamRepo := postgres.NewTeamRepository(db)
 		orgRepo := postgres.NewOrganizationRepository(db)
 
-		v1.SetupHealthCheckRoutes(router, healthCheckRepo, orgRepo, jwtService, nil)
+		v1.SetupHealthCheckRoutes(router, healthCheckRepo, orgRepo, jwtService, nil, postgres.NewTeamRepository(db))
 		v1.SetupTeamRoutes(router, healthCheckRepo, teamRepo, jwtService)
 	})
 

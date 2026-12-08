@@ -369,7 +369,7 @@ Frontend (Next.js 15 + TypeScript):
   Location: ./frontend
   Dependencies: Installed
 
-Backend (Go 1.25 + Gin + DDD):
+Backend (Go 1.27.4 + Gin + DDD):
   Location: ./backend
   Dependencies: Installed
 
